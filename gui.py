@@ -11,7 +11,10 @@ PyInstaller (build_exe.bat).
 import os
 import queue
 import sys
+import tempfile
 import threading
+from contextlib import suppress
+from datetime import datetime
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
@@ -149,6 +152,10 @@ class App:
 
         self._style()
         self._build()
+        self._open_gui_log()
+        self.root.bind("<Destroy>", self._close_gui_log, add="+")
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            self.root.createcommand("tk::mac::Quit", self.root.destroy)
         self._fit_to_screen()
         self.root.after(100, self._drain)
 
@@ -460,7 +467,8 @@ class App:
         loghdr_left = tk.Frame(loghdr, bg=BG)
         loghdr_left.pack(side="left")
         self._tick(loghdr_left, ACCENT, BG).pack(side="left", padx=(0, 10))
-        ttk.Label(loghdr_left, text="Session log (saved to data\\logs\\):", style="Hint.TLabel").pack(side="left")
+        self.log_label = ttk.Label(loghdr_left, style="Hint.TLabel")
+        self.log_label.pack(side="left")
         ttk.Button(loghdr, text="Open logs folder", style="Ghost.TButton", command=self.open_logs_folder).pack(side="right")
 
         # log console, inset inside a 1px hairline frame
@@ -522,20 +530,60 @@ class App:
         self.out.configure(state="disabled")
 
     def _append(self, text):
+        self._write_gui_log(text)
         self._history.append(text)
         self.out.configure(state="normal")
         self.out.insert("end", self.i18n.log(text))
         self.out.see("end")
         self.out.configure(state="disabled")
 
-    def open_logs_folder(self):
-        """Open the folder holding the saved session logs (creating it if the
-        tool has not been run yet), so a log is easy to attach to an issue."""
-        folder = os.path.join(HERE, "data", "logs")
+    def _open_gui_log(self):
+        self._gui_log = None
+        self.log_dir = os.path.join(HERE, "data", "logs")
+        now = datetime.now()
+        for folder in (self.log_dir, os.path.expanduser("~/.mgu-ssh/logs")):
+            try:
+                os.makedirs(folder, mode=0o700, exist_ok=True)
+                self._gui_log = tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", errors="backslashreplace", delete=False,
+                    dir=folder, prefix=now.strftime("%Y%m%d_%H%M%S_"), suffix=".log")
+            except OSError as exc:
+                self.log_label.configure(text="Log unavailable: %s" % exc, foreground=RED)
+                continue
+            self.log_dir = folder
+            self.log_label.configure(text="Session log: " + os.path.basename(self._gui_log.name),
+                                     foreground=MUTED)
+            self._write_gui_log("=== GUI started %s ===\n" % now.isoformat(timespec="seconds"))
+            break
+
+    def _write_gui_log(self, text):
+        if self._gui_log is None:
+            return
         try:
-            os.makedirs(folder, exist_ok=True)
-        except OSError:
-            pass
+            self._gui_log.write(text)
+            self._gui_log.flush()
+        except OSError as exc:
+            with suppress(OSError):
+                self._gui_log.close()
+            self._gui_log = None
+            self.log_label.configure(text="Log write failed: %s" % exc, foreground=RED)
+
+    def _close_gui_log(self, event):
+        if event.widget is not self.root or self._gui_log is None:
+            return
+        log, self._gui_log = self._gui_log, None
+        try:
+            with log:
+                # Tk may close between queue polls, after the output widgets are gone.
+                with suppress(queue.Empty):
+                    while True:
+                        log.write(self.q.get_nowait())
+                log.write("\n=== GUI closed %s ===\n" % datetime.now().isoformat(timespec="seconds"))
+        except OSError as exc:
+            print("Could not finish session log:", exc, file=sys.stderr)
+
+    def open_logs_folder(self):
+        folder = self.log_dir
         try:
             if sys.platform == "win32":
                 os.startfile(folder)  # noqa: S606 - open in Explorer

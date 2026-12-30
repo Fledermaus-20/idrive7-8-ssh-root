@@ -55,7 +55,7 @@ payload is generated. **`can_restore` is always false**, even with zero differen
 Exit 0 means the snapshot verified or the requested report was generated.
 Exit 1 indicates a failed operation, exit 2 a CLI usage error. Planning
 success says nothing about a vehicle's readiness. Offline commands bypass
-vehicle discovery, session logs and the SSH tool instance.
+vehicle discovery, CLI diagnostic traces and the SSH tool instance.
 
 ## Inspect a BimmerCode export
 
@@ -92,8 +92,10 @@ No BimmerUtility format compatibility has been verified.
 The four files live in a unique folder under `data/preflight/` next to the
 source launcher or packaged executable. The folder name includes the VIN.
 Keep it private and encrypted at rest. The directory is ignored by Git.
-Capture skips the automatic session log. Explicit `--log` and `--verbose`
-may expose diagnostic bytes. Never attach raw backups or traces to public issues.
+The GUI saves console output for every session, including capture and offline
+checks. Use **Open logs folder** to find the file. The CLI skips automatic
+frame traces for capture. Explicit `--log` and `--verbose` may expose
+diagnostic bytes. Never attach raw backups or traces to public issues.
 
 * `backup.json` schema 2 records UTC capture start, VIN checks, parsed SVK,
   CAFD, identification DIDs, coding bytes as hex, rejection counts, second-pass

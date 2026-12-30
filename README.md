@@ -434,6 +434,14 @@ or use the standalone Windows `.exe` - **no Python needed**. It runs the exact
 same code as the command line and streams the log into the window. Connection
 details (gateway / variant / MGU IP) live in a small optional row.
 
+Each GUI launch creates a separate UTF-8 session file in `data/logs/`.
+The filename appears above the console. **Open logs folder** opens the
+actual location, including the fallback `~/.mgu-ssh/logs/` if the application
+folder is read-only. The GUI saves the original console output as it arrives,
+including VIN discovery, snapshots and offline checks, and flushes pending
+messages on close. Some actions also produce separate CLI diagnostic traces.
+Logs may contain VINs, addresses and local paths. Review them before sharing.
+
 **Prebuilt:** download **`MGU-SSH-windows.zip`** from the
 [Releases page](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/releases),
 unzip anywhere, and run `MGU-SSH\MGU-SSH.exe`. Keep the whole folder

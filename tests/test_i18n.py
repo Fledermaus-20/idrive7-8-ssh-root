@@ -81,6 +81,15 @@ class CatalogTests(unittest.TestCase):
 
 class GuiTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.logs = Path(tmp.name, 'data', 'logs')
+        here = patch.object(gui, 'HERE', tmp.name)
+        here.start()
+        self.addCleanup(here.stop)
+        self.start_gui()
+
+    def start_gui(self):
         self.root = gui.tk.Tk()
         self.root.withdraw()
         self.app = gui.App(self.root)
@@ -92,6 +101,42 @@ class GuiTests(unittest.TestCase):
         self.app.language.set(name)
         self.app._change_language()
         self.root.update_idletasks()
+
+    def test_log_written_live_drained_on_close_and_unique_per_launch(self):
+        first, = self.logs.glob('*.log')
+        self.assertIn(first.name, self.app.log_label.cget('text'))
+        self.app._append('Scanning for an ENET gateway…\n')
+        self.app.q.put('Checking debug/SSH state...\n')
+        self.app._drain()
+        self.select('简体中文')
+        live = first.read_text(encoding='utf-8')
+        self.assertIn('Scanning for an ENET gateway…', live)
+        self.assertEqual(live.count('Checking debug/SSH state...'), 1)
+        self.app.q.put('[inspect-ncd finished, exit 0]\n')
+        self.root.destroy()
+        self.start_gui()
+        self.app._append('second session\n')
+        second, = set(self.logs.glob('*.log')) - {first}
+        saved = first.read_text(encoding='utf-8')
+        self.assertIn('[inspect-ncd finished, exit 0]', saved)
+        self.assertIn('GUI closed', saved)
+        self.assertNotIn('second session', saved)
+        self.assertIn('second session', second.read_text(encoding='utf-8'))
+
+    def test_gui_log_falls_back_when_app_directory_is_not_writable(self):
+        self.root.destroy()
+        fallback = self.logs.parent / 'alternate'
+        with patch.object(gui, 'HERE', str(next(self.logs.glob('*.log')))), \
+                patch.object(gui.os.path, 'expanduser', return_value=str(fallback)):
+            self.start_gui()
+        self.assertEqual(Path(self.app.log_dir), fallback)
+        self.assertTrue(list(fallback.glob('*.log')))
+
+    def test_log_failure_is_visible_and_console_keeps_working(self):
+        with patch.object(self.app._gui_log, 'write', side_effect=OSError('disk full')):
+            self.app._append('still visible\n')
+        self.assertIn('disk full', self.app.log_label.cget('text'))
+        self.assertIn('still visible', self.app.out.get('1.0', 'end'))
 
     def test_switch_preserves_inputs_busy_state_and_history(self):
         app = self.app
