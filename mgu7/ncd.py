@@ -81,12 +81,9 @@ def _encode_record(kind, body):
     return kind + raw.hex().upper().encode('ascii') + b'%02X\r\n' % (255 - sum(raw) % 256)
 
 
-def export_ncd(backup, output):
-    """Create a new local file from a verified snapshot without reading a reference NCD."""
-    path = Path(output)
-    if path.suffix.lower() != '.ncd':
-        raise ValueError('Choose a new .ncd file')
-    source = preflight.verify_backup(backup)
+def _build_ncd(source):
+    if not source['verified']:
+        raise ValueError('Snapshot verification failed')
     if source['cafd'] != 'CAFD 00003E52_008.010.124':
         raise ValueError('Export is only supported for CAFD 00003E52_008.010.124')
     coding = source['coding']
@@ -109,6 +106,25 @@ def export_ncd(backup, output):
     report = _inspect(content, source)
     if report['identical'] != len(sizes) or report['only_snapshot'] != ['37FE'] or report['only_ncd']:
         raise ValueError('NCD round-trip verification failed')
+    return content, report
+
+
+def check_export(source):
+    """Test a checked snapshot in memory without a reference file or vehicle."""
+    try:
+        _, report = _build_ncd(source)
+    except ValueError as exc:
+        return {'passed': False, 'reason': str(exc)}
+    return {'passed': True, 'blocks': report['identical'], 'payload_bytes': report['payload_bytes'],
+            'only_snapshot': report['only_snapshot'], 'sha256': report['sha256']}
+
+
+def export_ncd(backup, output):
+    """Create a new local file from a verified snapshot without reading a reference NCD."""
+    path = Path(output)
+    if path.suffix.lower() != '.ncd':
+        raise ValueError('Choose a new .ncd file')
+    content, report = _build_ncd(preflight.verify_backup(backup))
 
     stream = open(path, 'xb+', opener=lambda name, flags: os.open(name, flags, 0o600))
     try:

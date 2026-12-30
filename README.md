@@ -63,7 +63,8 @@ See [vehicle evidence and limits](docs/preflight.md#vehicle-evidence).
 Compare two folders offline with `python ssh_enable.py restore-plan --backup BEFORE --target AFTER`.
 Inspect a local BimmerCode export with `python ssh_enable.py inspect-ncd --ncd FILE`.
 Add `--backup BEFORE` for an experimental comparison with a verified snapshot.
-**Export NCD…** creates a new local file from the verified snapshot for the
+The report checks NCD export in memory without an external reference file.
+On success, **Export NCD…** creates a new local file from the verified snapshot for the
 observed `00003E52_008.010.124` layout only. See [experimental export](docs/preflight.md#experimental-ncd-export).
 **A verified snapshot does not establish that the coding can be restored.**
 These actions never flash, enable SSH, write coding or install apps.

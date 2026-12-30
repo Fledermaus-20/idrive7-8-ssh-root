@@ -81,6 +81,10 @@ def _close_session_log():
             pass
         _LOG_FH = None
 
+def _snapshot_report(data):
+    return dict(vehicle.report(data), ncd_check=ncd.check_export(data))
+
+
 class Tool:
 
     def __init__(self, args):
@@ -185,7 +189,7 @@ class Tool:
         result = preflight.backup(self.client, self.svk, out_root, vin=self.vin, log=log)
         log('Read-only snapshot written to %s' % result['folder'])
         if on_report:
-            on_report(vehicle.report(result), result['vin'])
+            on_report(dict(_snapshot_report(result), folder=result['folder']), result['vin'])
         if not result['verified']:
             log('FAILED:', ', '.join(result['issues']))
             return EXIT_ERROR
@@ -938,12 +942,12 @@ def main(argv=None, *, on_report=None):
                 print('Experimental export verified locally. Import and restoration unproven.', file=sys.stderr)
             elif args.action == 'verify-backup':
                 data = preflight.load_snapshot(args.backup)
-                report = vehicle.report(data)
+                report = _snapshot_report(data)
                 for kind, path in (('fa', args.fa_xml), ('svt', args.svt_xml)):
                     if path is not None:
                         report[kind + '_xml'] = vehicle.read_xml(path, kind, data['vin'])
                 if on_report:
-                    on_report(report, data['vin'])
+                    on_report(dict(report, folder=args.backup), data['vin'])
                 else:
                     print(json.dumps(report, indent=2))
                 if not data['verified']:

@@ -153,8 +153,21 @@ No BimmerUtility format compatibility has been verified.
 
 ## Experimental NCD export
 
-In **Offline / BimmerCode**, click **Export NCD…**, select the original
-snapshot directory and choose a new local filename. The CLI equivalent is
+**Save snapshot** and **Backup report…** run an **NCD self-check** in memory.
+The tool generates the candidate NCD and compares its decoded blocks to the
+snapshot. This needs no reference NCD or external application. No file is
+created by the check. The single-snapshot CLI report from `verify-backup`
+includes the same result under `ncd_check`. A failed or unsupported export
+leaves the MGU scan result unchanged.
+
+On success, click **Export NCD…** in the report to reuse that snapshot
+directory and choose a new local file. The suggested name comes from the
+CAFD revision. The exporter rechecks the folder on disk. A successful
+self-check establishes internal consistency only. An independent reference
+comparison and recovery on hardware are separate tests.
+
+Alternatively, click **Export NCD…** under **Offline / BimmerCode** and
+select the snapshot directory. The CLI equivalent is
 
 ```sh
 python ssh_enable.py export-ncd --backup "BEFORE" --output "CAFD_00003E52_008_010_124.ncd"

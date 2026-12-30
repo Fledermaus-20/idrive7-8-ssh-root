@@ -625,7 +625,7 @@ class App:
         menubar.add_cascade(label="Recovery", menu=recovery)
         self.root.config(menu=menubar)
 
-    def _offline(self, action, with_snapshot=True):
+    def _offline(self, action, with_snapshot=True, report=None):
         if self._is_busy:
             return
         args = [action]
@@ -635,14 +635,16 @@ class App:
                 return
             args += ["--ncd", path]
         if with_snapshot:
-            folder = filedialog.askdirectory(title=self.i18n.t("Original snapshot"), mustexist=True)
+            folder = report["folder"] if report else filedialog.askdirectory(
+                title=self.i18n.t("Original snapshot"), mustexist=True)
             if not folder:
                 return
             args += ["--backup", folder]
         if action == "export-ncd":
+            filename = report["cafd"].replace(" ", "_").replace(".", "_") + ".ncd" if report else ""
             output = filedialog.asksaveasfilename(
                 title=self.i18n.t("Experimental NCD export — choose a new file"),
-                defaultextension=".ncd", filetypes=[("NCD", "*.ncd")])
+                initialfile=filename, defaultextension=".ncd", filetypes=[("NCD", "*.ncd")])
             if not output:
                 return
             args += ["--output", output]
@@ -685,6 +687,13 @@ class App:
             for issue in item["issues"]:
                 line(issue, tag="error")
             line("CAFD", item["cafd"].removeprefix("CAFD "))
+            check = item.get("ncd_check")
+            if check and check["passed"]:
+                line("NCD self-check", "%s  ·  %d %s  ·  %d B" % (
+                    t("Verified"), check["blocks"], t("blocks"), check["payload_bytes"]), "ok")
+                line("Only in snapshot", ", ".join(check["only_snapshot"]), "warn")
+            elif check:
+                line("NCD self-check", t(check["reason"]), "warn")
             line("Gateway", t(item["gateway"]))
             sizes = item["vcm_bytes"]
             for did, name in (("100B", "I-Step"), ("3F06", "FA / VO"), ("3F07", "ECU")):
@@ -744,6 +753,9 @@ class App:
             for kind in ("svt", "fa"):
                 ttk.Button(bar, text=t("Open " + kind.upper() + " XML…"), style="Ghost.TButton",
                            command=lambda k=kind: attach(k)).pack(side="right", padx=4)
+            if report.get("ncd_check", {}).get("passed"):
+                ttk.Button(bar, text=t("Export NCD…"), style="Detect.TButton",
+                           command=lambda: self._offline("export-ncd", report=report)).pack(side="right", padx=4)
         render()
         return output
 

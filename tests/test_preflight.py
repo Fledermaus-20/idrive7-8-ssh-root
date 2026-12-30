@@ -416,9 +416,21 @@ class SnapshotTests(unittest.TestCase):
         output = self.root / 'offline export.ncd'
         with patch('socket.socket', side_effect=AssertionError), patch.object(ssh_enable, 'Tool') as tool, \
                 patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()):
+            before = set(self.root.rglob('*'))
+            with patch('sys.stdout', io.StringIO()) as summary:
+                self.assertEqual(ssh_enable.main(['verify-backup', '--backup', source['folder']]), 0)
+                preview = json.loads(summary.getvalue())
+            self.assertNotIn('folder', preview)
+            self.assertFalse(preview['can_restore'])
+            self.assertEqual(before, set(self.root.rglob('*')))
+            check = preview['ncd_check']
+            self.assertTrue(check['passed'])
+            self.assertEqual(check['blocks'], 23)
+            self.assertEqual(check['only_snapshot'], ['37FE'])
             args = ['export-ncd', '--backup', source['folder'], '--output', str(output)]
             self.assertEqual(ssh_enable.main(args), 0)
             report = json.loads(out.getvalue())
+            self.assertEqual(check['sha256'], report['sha256'])
             self.assertEqual(report['payload_bytes'], 2968)
             self.assertEqual(report['identical'], 23)
             self.assertEqual(report['only_snapshot'], ['37FE'])
@@ -440,6 +452,8 @@ class SnapshotTests(unittest.TestCase):
 
     def test_export_refuses_unverified_or_unrecognized_layouts(self):
         output = self.root / 'refused.ncd'
+        self.assertFalse(ncd.check_export(self.original)['passed'])
+        self.assertFalse(ncd.check_export(self.capture(coding={}))['passed'])
         with self.assertRaisesRegex(ValueError, 'CAFD'):
             ncd.export_ncd(self.folder, output)
         svk = SVK[:-1] + bytes([124])
@@ -447,6 +461,7 @@ class SnapshotTests(unittest.TestCase):
         for blocks in (complete, {**complete, 0x37FE: bytes(7), 0x3003: b'x'},
                        {**complete, 0x37FE: bytes(7), 0x3800: b'y'}):
             snapshot = self.capture(svk=svk, coding=blocks)
+            self.assertFalse(ncd.check_export(snapshot)['passed'])
             with self.assertRaisesRegex(ValueError, 'DID set'):
                 ncd.export_ncd(snapshot['folder'], output)
         (self.folder / 'SHA256SUMS').unlink()

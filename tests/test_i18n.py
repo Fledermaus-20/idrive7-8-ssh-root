@@ -278,6 +278,7 @@ class GuiTests(unittest.TestCase):
         window = output.winfo_toplevel()
         buttons = {child.cget('text'): child for frame in window.winfo_children()
                    for child in frame.winfo_children() if isinstance(child, gui.ttk.Button)}
+        self.assertNotIn('Export NCD…', buttons)
         ref = {'vin_matched': True, 'fa': {'saCodes': ['TEST_SA']}}
         with patch.object(gui.filedialog, 'askopenfilename', return_value='local.xml'), \
                 patch.object(gui.vehicle, 'read_xml', return_value=ref) as read:
@@ -290,6 +291,23 @@ class GuiTests(unittest.TestCase):
             blockers=['SWFL mismatch']), None)
         self.assertIn('SWFL mismatch', comparison.get('1.0', 'end'))
         self.assertIn('3000', comparison.get('1.0', 'end'))
+
+    def test_report_export_uses_checked_folder_and_suggests_cafd_name(self):
+        report = gui.vehicle.report(dict(taken='2026-01-01', verified=True, issues=[],
+                                         coding={}, cafd='CAFD 00003E52_008.010.124', svk=[]))
+        report.update(folder='before', ncd_check=dict(passed=True, blocks=23, payload_bytes=2968,
+                                                      only_snapshot=['37FE']))
+        view = self.app._show_report(report, 'TEST')
+        self.assertIn('37FE', view.get('1.0', 'end'))
+        button, = (child for frame in view.winfo_toplevel().winfo_children()
+                   for child in frame.winfo_children() if isinstance(child, gui.ttk.Button)
+                   and child.cget('text') == 'Export NCD…')
+        with patch.object(self.app, '_run') as run, patch.object(gui.filedialog, 'askdirectory') as pick, \
+                patch.object(gui.filedialog, 'asksaveasfilename', return_value='out.ncd') as save:
+            button.invoke()
+            pick.assert_not_called()
+            self.assertEqual(save.call_args.kwargs['initialfile'], 'CAFD_00003E52_008_010_124.ncd')
+            self.assertEqual(run.call_args.args[0], ['export-ncd', '--backup', 'before', '--output', 'out.ncd'])
 
     def test_ui_catalog_coverage(self):
         catalog = self.app.i18n.catalogs['zh-CN']['strings']
