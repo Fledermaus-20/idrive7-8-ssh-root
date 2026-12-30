@@ -55,7 +55,7 @@ pip install -r requirements.txt     # one dependency: cryptography
 
 ## Read-only Preflight on Windows, Linux and macOS
 
-Use the **Preflight** menu in the source GUI or run `python ssh_enable.py preflight`
+Click **Save snapshot** under **Preflight / ENET** in the main window or run `python ssh_enable.py preflight`
 on an authorized vehicle. Check a saved folder with `python ssh_enable.py verify-backup --backup DIR`.
 Compare two folders offline with `python ssh_enable.py restore-plan --backup BEFORE --target AFTER`.
 Inspect a local BimmerCode export with `python ssh_enable.py inspect-ncd --ncd FILE`.

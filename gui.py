@@ -1,7 +1,7 @@
 """MGU iDrive SSH Tool - a small Tkinter front-end over ssh_enable.py.
 
-Three actions - Flash + Enable, Enable, Disable - plus VIN auto-detection over
-ENET. It drives the exact same code as the command line (it runs
+Preflight, offline snapshot and NCD checks, and SSH actions.
+It drives the exact same code as the command line (it runs
 ssh_enable.main on a background thread and streams the log into the window).
 The root SSH key is written out (all formats) + a connect.txt during enroll;
 their location is printed in the log. Packages into a Windows .exe with
@@ -156,8 +156,8 @@ class App:
         """Keep the window inside the screen so the log console stays visible on
         small or display-scaled laptops (issue #106). Without this, Tk auto-sizes
         to the full stacked content and the bottom - the log - falls off-screen.
-        Height is capped to the work area; the log (packed expand=True) then
-        shrinks to fit rather than pushing the window taller than the display."""
+        Height is capped to the work area. Settings can scroll between the
+        fixed Preflight buttons and the log."""
         r = self.root
         r.update_idletasks()
         screen_w, screen_h = r.winfo_screenwidth(), r.winfo_screenheight()
@@ -255,6 +255,69 @@ class App:
 
     # --- layout -----------------------------------------------------------
 
+    def _preflight_controls(self):
+        # Keep the read-only controls visible above the vehicle settings.
+        tools = tk.Frame(self.root, bg=BG)
+        tools.pack(fill="x", padx=OUTER, pady=(14, 12))
+        self._section(tools, "PREFLIGHT  /  ENET", M_LBLUE, BG).grid(row=0, column=0, sticky="w")
+        self._section(tools, "OFFLINE  /  SNAPSHOTS", GREEN, BG).grid(
+            row=0, column=1, columnspan=2, sticky="w", padx=(12, 0))
+        self._section(tools, "OFFLINE  /  BIMMERCODE", GREEN, BG).grid(
+            row=0, column=3, columnspan=2, sticky="w", padx=(12, 0))
+        self.preflight_buttons = []
+        for column, (label, command) in enumerate((
+            ("Save snapshot", lambda: self._run(["preflight"] + self._common_args(), "Preflight")),
+            ("Verify snapshot…", lambda: self._offline("verify-backup")),
+            ("Compare snapshots…", lambda: self._offline("restore-plan")),
+            ("Inspect NCD…", lambda: self._offline("inspect-ncd", with_snapshot=False)),
+            ("Compare NCD…", lambda: self._offline("inspect-ncd")),
+        )):
+            tools.columnconfigure(column, weight=1)
+            button = self._label(ttk.Button, tools, label, command=command,
+                                 style="Detect.TButton" if column == 0 else "Ghost.TButton")
+            gap = (0, 12, 6, 12, 6)[column]
+            button.grid(row=1, column=column, sticky="nsew", pady=(7, 0), padx=(gap, 0))
+            self.preflight_buttons.append(button)
+
+    def _settings_view(self):
+        settings = tk.Frame(self.root, bg=BG)
+        viewport = tk.Canvas(settings, bg=BG, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(settings, command=viewport.yview)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        viewport.pack(side="left", fill="both", expand=True)
+        body = tk.Frame(viewport, bg=BG)
+        content = viewport.create_window(0, 0, window=body, anchor="nw")
+
+        def fit_settings(event):
+            if event.widget is viewport:
+                viewport.itemconfigure(content, width=event.width)
+            else:
+                viewport.configure(width=body.winfo_reqwidth(), height=body.winfo_reqheight(),
+                                   scrollregion=viewport.bbox(content))
+            if viewport.winfo_height() < body.winfo_reqheight():
+                scrollbar.pack(side="right", fill="y", before=viewport)
+            else:
+                scrollbar.pack_forget()
+                viewport.yview_moveto(0)
+
+        def scroll_settings(event):
+            if not str(event.widget).startswith(str(settings) + ".") or not scrollbar.winfo_ismapped():
+                return
+            if event.type == tk.EventType.FocusIn:
+                top = event.widget.winfo_rooty() - viewport.winfo_rooty()
+                bottom = top + event.widget.winfo_height()
+                if top < 0 or bottom > viewport.winfo_height():
+                    viewport.yview_moveto((viewport.canvasy(0) + top - 8) / body.winfo_height())
+            else:
+                up = event.num == 4 or event.delta > 0
+                viewport.yview_scroll(-1 if up else 1, "units")
+
+        viewport.bind("<Configure>", fit_settings)
+        body.bind("<Configure>", fit_settings)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<FocusIn>"):
+            self.root.bind(event, scroll_settings, add="+")
+        return settings, body
+
     def _build(self):
         self._build_menu()
 
@@ -290,8 +353,8 @@ class App:
             seg.pack(side="left")
             seg.pack_propagate(False)
 
-        body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="x", padx=OUTER, pady=(18, 0))
+        self._preflight_controls()
+        settings, body = self._settings_view()
 
         # One setup card: VIN, the required variant, and the optional
         # connection overrides, divided by hairlines.
@@ -384,10 +447,15 @@ class App:
         self._label(ttk.Label, opt, "Swaps the shared dev key for a per-car key. Can only be done ONCE - if you lose the key or reflash, you can't create a new identity. Leave off unless you know why you need it.",
                   style="Hint.TLabel", wraplength=1100, justify="left").pack(anchor="w", padx=(24, 0))
 
-        self.action_buttons = [self.btn_flash, self.btn_enable, self.btn_disable, self.btn_fix]
+        self.action_buttons = [self.btn_flash, self.btn_enable, self.btn_disable, self.btn_fix,
+                               *self.preflight_buttons]
 
         # log-console header: label + a button to open the saved session logs
-        loghdr = tk.Frame(self.root, bg=BG)
+        footer = tk.Frame(self.root, bg=BG)
+        footer.pack(side="bottom", fill="both", expand=True)
+        # Allocate the log before the settings so results stay visible on small screens.
+        settings.pack(fill="x", padx=OUTER)
+        loghdr = tk.Frame(footer, bg=BG)
         loghdr.pack(fill="x", padx=OUTER, pady=(18, 7))
         loghdr_left = tk.Frame(loghdr, bg=BG)
         loghdr_left.pack(side="left")
@@ -396,7 +464,7 @@ class App:
         ttk.Button(loghdr, text="Open logs folder", style="Ghost.TButton", command=self.open_logs_folder).pack(side="right")
 
         # log console, inset inside a 1px hairline frame
-        console = tk.Frame(self.root, bg=LINE)
+        console = tk.Frame(footer, bg=LINE)
         console.pack(fill="both", expand=True, padx=OUTER, pady=(0, 12))
         self.out = scrolledtext.ScrolledText(console, height=8, wrap="word", font=(MONO, 9),
                                              bg=CONSOLE_BG, fg=CONSOLE_FG, insertbackground=ACCENT_LT,
@@ -412,7 +480,7 @@ class App:
             pass
 
         # status rail with a drawn state LED
-        statusbar = tk.Frame(self.root, bg=HEADER_BG)
+        statusbar = tk.Frame(footer, bg=HEADER_BG)
         statusbar.pack(fill="x")
         self.led = tk.Canvas(statusbar, width=14, height=14, bg=HEADER_BG, highlightthickness=0)
         self.led_dot = self.led.create_oval(3, 3, 11, 11, fill=GREEN, outline=GREEN)
@@ -425,6 +493,10 @@ class App:
 
     def _label(self, widget_type, parent, source, **kwargs):
         widget = widget_type(parent, text=self.i18n.t(source), **kwargs)
+        if "wraplength" in kwargs:
+            # Leave room for the inset hints even when a scrollbar is present.
+            parent.bind("<Configure>", lambda e: widget.configure(
+                wraplength=min(kwargs["wraplength"], max(1, e.width - 24))), add="+")
         self._labels.append((widget, source))
         return widget
 
@@ -438,7 +510,6 @@ class App:
         tag = next(tag for tag, data in self.i18n.catalogs.items()
                    if data['name'] == self.language.get())
         self.i18n.select(tag)
-        self._label_preflight()
         for widget, source in self._labels:
             widget.configure(text=self.i18n.t(source))
         self.status.configure(text=self.i18n.t("Working…" if self._is_busy else "Ready."))
@@ -498,27 +569,12 @@ class App:
         """Keep read-only snapshots separate from programming-mode helpers."""
         menubar = tk.Menu(self.root, bg=PANEL, fg=TEXT, activebackground=ACCENT,
                           activeforeground="#ffffff", borderwidth=0)
-        self.preflight_menu = tk.Menu(menubar, tearoff=0)
-        self.preflight_menu.add_command(command=lambda: self._run(
-            ["preflight"] + self._common_args(), "Preflight"))
-        self.preflight_menu.add_command(command=lambda: self._offline("verify-backup"))
-        self.preflight_menu.add_command(command=lambda: self._offline("restore-plan"))
-        self.preflight_menu.add_command(command=lambda: self._offline("inspect-ncd", with_snapshot=False))
-        self.preflight_menu.add_command(command=lambda: self._offline("inspect-ncd"))
-        self._label_preflight()
-        menubar.add_cascade(label="Preflight", menu=self.preflight_menu)
         recovery = tk.Menu(menubar, tearoff=0, bg=PANEL, fg=TEXT, activebackground=ACCENT,
                            activeforeground="#ffffff", borderwidth=0)
         recovery.add_command(label="Enter programming mode…", command=self.do_enter_prog)
         recovery.add_command(label="Exit programming mode (recovery)…", command=self.do_exit_prog)
         menubar.add_cascade(label="Recovery", menu=recovery)
         self.root.config(menu=menubar)
-
-    def _label_preflight(self):
-        labels = ("Read snapshot over ENET", "Verify snapshot offline…", "Compare snapshots offline…",
-                  "Inspect BimmerCode NCD…", "Compare NCD with snapshot…")
-        for index, label in enumerate(labels):
-            self.preflight_menu.entryconfigure(index, label=self.i18n.t(label))
 
     def _offline(self, action, with_snapshot=True):
         if self._is_busy:

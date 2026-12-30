@@ -26,15 +26,16 @@ with `python -m pip install -r requirements.txt`. Preflight requires no
 proprietary diagnostic program or SSH client.
 
 1. For acquisition only, connect the authorized unit over wired ENET.
-   Run `python ssh_enable.py preflight` or choose **Preflight → Read snapshot
-   over ENET** in `python gui.py`. Automatic discovery stops on multiple
+   Run `python ssh_enable.py preflight` or click **Save snapshot** under
+   **Preflight / ENET** at the top of the main window in `python gui.py`. Automatic discovery stops on multiple
    responses. Supply `--gateway ADDRESS` to select one explicitly. An optional
    `--vin VIN` must match the MGU. Inspect the reported SVK.
 2. Keep the **whole folder** printed by the tool. A full pass over both
    ranges takes time. Expect many minutes for 8,448 range reads plus identity
    checks. An interrupted or failed run is unusable as a verified source.
 3. Disconnect the vehicle. Use local paths in place of BEFORE and AFTER.
-   The GUI menu also offers verification and comparison using folder pickers.
+   In the same row, **Verify snapshot…** and **Compare snapshots…** open
+   local folder pickers. Only **Save snapshot** connects to the vehicle.
 
 ```sh
 python ssh_enable.py verify-backup --backup "BEFORE"
@@ -58,8 +59,9 @@ vehicle discovery, session logs and the SSH tool instance.
 
 ## Inspect a BimmerCode export
 
-Use **Preflight → Inspect BimmerCode NCD…** to select a local file or
-**Compare NCD with snapshot…** to also select a verified schema 2 directory.
+Under **Offline / BimmerCode** in the main window, click **Inspect NCD…**
+to select a local file or **Compare NCD…** to also select a verified
+schema 2 directory.
 Use exports from the same vehicle and coding state. See the
 [BimmerCode backup guide](https://bimmercode.app/manual/).
 

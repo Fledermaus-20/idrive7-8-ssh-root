@@ -172,28 +172,46 @@ class GuiTests(unittest.TestCase):
         self.app._on_variant(gui.VARIANT_CHOICES[1][1])  # ID8 BDC3
         self.assertEqual(self.app._common_args()[-2:], ['--arch', 'id8-bdc3'])
 
-    def test_preflight_menu_keeps_offline_actions_separate(self):
+    def test_preflight_visible_in_small_window_and_disabled_when_busy(self):
+        self.root.geometry("820x480")
+        self.root.deiconify()
+        self.root.update_idletasks()
+        buttons = self.app.preflight_buttons
+        self.assertEqual(len(buttons), 5)
+        for button in buttons:
+            self.assertTrue(button.winfo_ismapped())
+            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                 self.root.winfo_rootx() + self.root.winfo_width())
+        self.assertTrue(self.app.out.winfo_ismapped())
+        self.app._busy(True)
+        self.select('简体中文')
+        self.assertEqual(buttons[3].cget('text'), '检查 NCD…')
+        self.assertTrue(all('disabled' in button.state() for button in buttons))
+        self.app._busy(False)
+        self.assertTrue(all('disabled' not in button.state() for button in buttons))
+
+    def test_preflight_buttons_keeps_offline_actions_separate(self):
         with patch.object(self.app, '_run') as run, patch.object(
                 gui.filedialog, 'askdirectory', side_effect=['before', 'before', 'after', '']):
-            self.app.preflight_menu.invoke(0)
+            self.app.preflight_buttons[0].invoke()
             self.assertEqual(run.call_args.args[0][0], 'preflight')
-            self.app.preflight_menu.invoke(1)
+            self.app.preflight_buttons[1].invoke()
             self.assertEqual(run.call_args.args[0], ['verify-backup', '--backup', 'before'])
-            self.app.preflight_menu.invoke(2)
+            self.app.preflight_buttons[2].invoke()
             self.assertEqual(run.call_args.args[0], ['restore-plan', '--backup', 'before', '--target', 'after'])
-            self.app.preflight_menu.invoke(2)
+            self.app.preflight_buttons[2].invoke()
             self.assertEqual(run.call_count, 3)
 
-    def test_ncd_menu_uses_only_selected_local_paths(self):
+    def test_ncd_buttons_uses_only_selected_local_paths(self):
         with patch.object(self.app, '_run') as run, patch.object(
                 gui.filedialog, 'askopenfilename', side_effect=['car.ncd', 'car.ncd', '']), patch.object(
                 gui.filedialog, 'askdirectory', return_value='before') as folder:
-            self.app.preflight_menu.invoke(3)
+            self.app.preflight_buttons[3].invoke()
             self.assertEqual(run.call_args.args[0], ['inspect-ncd', '--ncd', 'car.ncd'])
             folder.assert_not_called()
-            self.app.preflight_menu.invoke(4)
+            self.app.preflight_buttons[4].invoke()
             self.assertEqual(run.call_args.args[0], ['inspect-ncd', '--ncd', 'car.ncd', '--backup', 'before'])
-            self.app.preflight_menu.invoke(4)
+            self.app.preflight_buttons[4].invoke()
             self.assertEqual(run.call_count, 2)
 
     def test_ui_catalog_coverage(self):
