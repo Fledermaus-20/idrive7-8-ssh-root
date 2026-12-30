@@ -18,3 +18,5 @@ data/preflight/
 
 # Private vehicle coding exports
 *.[nN][cC][dD]
+
+.DS_Store
