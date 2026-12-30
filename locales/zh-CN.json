@@ -1,6 +1,8 @@
 {
   "name": "简体中文",
   "strings": {
+    "Inspect BimmerCode NCD…": "检查 BimmerCode NCD…",
+    "Compare NCD with snapshot…": "比较 NCD 与快照…",
     "Read snapshot over ENET": "通过 ENET 读取快照",
     "Verify snapshot offline…": "离线验证快照…",
     "Compare snapshots offline…": "离线比较快照…",

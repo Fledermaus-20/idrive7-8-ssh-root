@@ -12,6 +12,7 @@ The project's existing programming and SSH actions remain separate.
 | ENET discovery, SVK and identity | Existing, reused | The supported BTLD filter remains in place. A matching BTLD alone cannot identify a compatible coding version. |
 | Read-only capture | Experimental on hardware | Tested with a simulated MGU and loopback HSFZ gateway. No real ID7 or ID8 acceptance test. |
 | File verification and comparison | Implemented offline | Detects inconsistent evidence, damage and observed DID differences. Completeness of BMW coding remains unknown. |
+| BimmerCode NCD inspection | Experimental, offline | One real S-record export inspected. DID comparison tested with synthetic data only. |
 | MGU Store and Maps on cluster | Offline dependency report | Reads local source manifests. No packages, patches or installation. |
 | NCD creation, CAFD assignment, VO coding, writing and functional recovery | Unavailable | No validated write path or permission to write. |
 
@@ -54,6 +55,35 @@ Exit 0 means the snapshot verified or the requested report was generated.
 Exit 1 indicates a failed operation, exit 2 a CLI usage error. Planning
 success says nothing about a vehicle's readiness. Offline commands bypass
 vehicle discovery, session logs and the SSH tool instance.
+
+## Inspect a BimmerCode export
+
+Use **Preflight → Inspect BimmerCode NCD…** to select a local file or
+**Compare NCD with snapshot…** to also select a verified schema 2 directory.
+Use exports from the same vehicle and coding state. See the
+[BimmerCode backup guide](https://bimmercode.app/manual/).
+
+```sh
+python ssh_enable.py inspect-ncd --ncd "file.ncd"
+python ssh_enable.py inspect-ncd --ncd "file.ncd" --backup "BEFORE"
+```
+
+This reader handles the observed [Motorola S-record](https://cscie93.dce.harvard.edu/spring2026/srecord.html)
+layout only. It checks lengths, checksums and the final S5 count. It interprets
+the seven S0 payload bytes as a four-byte CAFD ID and three revision bytes.
+It groups S2 data by the upper two address bytes in the Preflight range and
+requires consecutive offsets from zero within each group. Other layouts
+may be valid exports but are unsupported. The report includes a SHA-256
+fingerprint, counts and the header identity. No coding values are printed.
+
+The optional comparison requires the same CAFD revision. It **assumes**
+each address prefix corresponds to a DID and compares the grouped bytes
+without conversion. `identical` counts equal groups. `changed`, `only_ncd`
+and `only_snapshot` list candidate identifiers. This is a hypothesis tested
+with synthetic fixtures. A matching header does not establish vehicle
+identity. Valid records cannot establish that all expected groups are present,
+that the snapshot captures all settings or that either file can be restored.
+No BimmerUtility format compatibility has been verified.
 
 ## Snapshot format and failure modes
 

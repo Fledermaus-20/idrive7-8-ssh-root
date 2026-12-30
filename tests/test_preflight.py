@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mgu7 import diag, hsfz, preflight
+from mgu7 import diag, hsfz, ncd, preflight
 import ssh_enable
 
 TESTER = 0xF4
@@ -173,6 +173,11 @@ def changing_reader(did, first):
     return read
 
 
+def _srec(kind, body):
+    raw = bytes([len(body) + 1]) + body
+    return kind + raw.hex() + '%02x' % (~sum(raw) & 255)
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -268,6 +273,51 @@ class SnapshotTests(unittest.TestCase):
         for reason in ('VIN mismatch', 'CAFD mismatch', 'SVK mismatch'):
             self.assertIn(reason, plan['blockers'])
         self.assertFalse(plan['can_restore'])
+
+    def test_ncd_inspection_and_candidate_comparison(self):
+        path = self.root / 'test.ncd'
+        lines = [_srec('S0', b'\0\0' + SVK[-7:]),
+                 _srec('S2', bytes.fromhex('30000011')),
+                 _srec('S2', bytes.fromhex('3000012233')),
+                 _srec('S2', bytes.fromhex('300100ff')),
+                 _srec('S2', bytes.fromhex('310000aa')),
+                 _srec('S5', b'\0\x04')]
+        content = ('\r\n'.join(lines) + '\r\n\n').encode('ascii')
+        path.write_bytes(content)
+        with patch('socket.socket', side_effect=AssertionError), patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(ssh_enable.main(['inspect-ncd', '--ncd', str(path)]), 0)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report['payload_bytes'], 5)
+            self.assertEqual(report['s2_records'], 4)
+            self.assertEqual(report['address_groups'], 3)
+            self.assertFalse(report['can_restore'])
+            self.assertNotIn('112233', out.getvalue())
+            diff = ncd.inspect_ncd(path, self.folder)
+            self.assertEqual(diff['identical'], 1)
+            self.assertEqual(diff['changed'], ['3001'])
+            self.assertEqual(diff['only_ncd'], ['3100'])
+            self.assertIn('3FFF', diff['only_snapshot'])
+        other = self.capture(svk=SVK[:-1] + bytes([124]))
+        with self.assertRaisesRegex(ValueError, 'CAFD mismatch'):
+            ncd.inspect_ncd(path, other['folder'])
+        self.assertEqual(path.read_bytes(), content)
+
+    def test_ncd_rejects_malformed_and_truncated_files(self):
+        path = self.root / 'bad.ncd'
+        header = _srec('S0', b'\0\0' + SVK[-7:])
+        data = _srec('S2', bytes.fromhex('30000011'))
+        end = _srec('S5', b'\0\x01')
+        for lines in ([], [header, data], [header, data, data, end],
+                      [header, data, data, _srec('S5', b'\0\x02')],
+                      [header, _srec('S2', bytes.fromhex('300001ff')), end],
+                      [header, _srec('S2', bytes.fromhex('200000ff')), end],
+                      [header, data[:-2] + '00', end], [header, 'S2xx', end],
+                      [header, data[:2] + '01' + data[4:], end],
+                      [header, data, end, end], [_srec('S0', b'\0' * 9), data, end]):
+            with self.subTest(lines=lines):
+                path.write_bytes('\n'.join(lines).encode('ascii'))
+                with self.assertRaises(ValueError):
+                    ncd.inspect_ncd(path)
 
     def test_offline_cli_never_connects_or_opens_log(self):
         args = ['--backup', str(self.folder)]

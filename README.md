@@ -58,6 +58,8 @@ pip install -r requirements.txt     # one dependency: cryptography
 Use the **Preflight** menu in the source GUI or run `python ssh_enable.py preflight`
 on an authorized vehicle. Check a saved folder with `python ssh_enable.py verify-backup --backup DIR`.
 Compare two folders offline with `python ssh_enable.py restore-plan --backup BEFORE --target AFTER`.
+Inspect a local BimmerCode export with `python ssh_enable.py inspect-ncd --ncd FILE`.
+Add `--backup BEFORE` for an experimental comparison with a verified snapshot.
 **A verified snapshot does not establish that the coding can be restored.**
 These actions never flash, enable SSH, write coding or install apps.
 

@@ -503,6 +503,8 @@ class App:
             ["preflight"] + self._common_args(), "Preflight"))
         self.preflight_menu.add_command(command=lambda: self._offline("verify-backup"))
         self.preflight_menu.add_command(command=lambda: self._offline("restore-plan"))
+        self.preflight_menu.add_command(command=lambda: self._offline("inspect-ncd", with_snapshot=False))
+        self.preflight_menu.add_command(command=lambda: self._offline("inspect-ncd"))
         self._label_preflight()
         menubar.add_cascade(label="Preflight", menu=self.preflight_menu)
         recovery = tk.Menu(menubar, tearoff=0, bg=PANEL, fg=TEXT, activebackground=ACCENT,
@@ -513,17 +515,25 @@ class App:
         self.root.config(menu=menubar)
 
     def _label_preflight(self):
-        labels = ("Read snapshot over ENET", "Verify snapshot offline…", "Compare snapshots offline…")
+        labels = ("Read snapshot over ENET", "Verify snapshot offline…", "Compare snapshots offline…",
+                  "Inspect BimmerCode NCD…", "Compare NCD with snapshot…")
         for index, label in enumerate(labels):
             self.preflight_menu.entryconfigure(index, label=self.i18n.t(label))
 
-    def _offline(self, action):
+    def _offline(self, action, with_snapshot=True):
         if self._is_busy:
             return
-        folder = filedialog.askdirectory(title=self.i18n.t("Original snapshot"), mustexist=True)
-        if not folder:
-            return
-        args = [action, "--backup", folder]
+        args = [action]
+        if action == "inspect-ncd":
+            path = filedialog.askopenfilename(filetypes=[("BimmerCode NCD", "*.ncd")])
+            if not path:
+                return
+            args += ["--ncd", path]
+        if with_snapshot:
+            folder = filedialog.askdirectory(title=self.i18n.t("Original snapshot"), mustexist=True)
+            if not folder:
+                return
+            args += ["--backup", folder]
         if action == "restore-plan":
             target = filedialog.askdirectory(title=self.i18n.t("Target snapshot"), mustexist=True)
             if not target:

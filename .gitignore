@@ -15,3 +15,6 @@ dist/
 *.zip
 # Coding backups (contain VIN / coding) - never commit
 data/preflight/
+
+# Private vehicle coding exports
+*.[nN][cC][dD]

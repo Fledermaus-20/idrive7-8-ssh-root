@@ -184,6 +184,18 @@ class GuiTests(unittest.TestCase):
             self.app.preflight_menu.invoke(2)
             self.assertEqual(run.call_count, 3)
 
+    def test_ncd_menu_uses_only_selected_local_paths(self):
+        with patch.object(self.app, '_run') as run, patch.object(
+                gui.filedialog, 'askopenfilename', side_effect=['car.ncd', 'car.ncd', '']), patch.object(
+                gui.filedialog, 'askdirectory', return_value='before') as folder:
+            self.app.preflight_menu.invoke(3)
+            self.assertEqual(run.call_args.args[0], ['inspect-ncd', '--ncd', 'car.ncd'])
+            folder.assert_not_called()
+            self.app.preflight_menu.invoke(4)
+            self.assertEqual(run.call_args.args[0], ['inspect-ncd', '--ncd', 'car.ncd', '--backup', 'before'])
+            self.app.preflight_menu.invoke(4)
+            self.assertEqual(run.call_count, 2)
+
     def test_ui_catalog_coverage(self):
         catalog = self.app.i18n.catalogs['zh-CN']['strings']
         for _, source in self.app._labels:
