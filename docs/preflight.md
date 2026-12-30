@@ -1,0 +1,182 @@
+# Preflight and offline restore planning
+
+**Do not rely on a snapshot as your recovery method.** Use only your own
+vehicle or an explicitly authorized test unit. The commands on this page
+never start a flash, change diagnostic sessions, enable SSH or install software.
+The project's existing programming and SSH actions remain separate.
+
+## What works
+
+| Capability | Status | Evidence and limits |
+| --- | --- | --- |
+| ENET discovery, SVK and identity | Existing, reused | The supported BTLD filter remains in place. A matching BTLD alone cannot identify a compatible coding version. |
+| Read-only capture | Experimental on hardware | Tested with a simulated MGU and loopback HSFZ gateway. No real ID7 or ID8 acceptance test. |
+| File verification and comparison | Implemented offline | Detects inconsistent evidence, damage and observed DID differences. Completeness of BMW coding remains unknown. |
+| MGU Store and Maps on cluster | Offline dependency report | Reads local source manifests. No packages, patches or installation. |
+| NCD creation, CAFD assignment, VO coding, writing and functional recovery | Unavailable | No validated write path or permission to write. |
+
+## Run from source
+
+Use Python 3.9+ for the host OS and architecture. Run from a writable checkout.
+On macOS use a native arm64 or x86_64 Python, on Linux use Python 3 with
+Tk for the GUI, and on Windows use Python 3 with Tcl/Tk. Substitute `python3`
+or `py -3` for `python` as appropriate. Install the existing Python dependency
+with `python -m pip install -r requirements.txt`. Preflight requires no
+proprietary diagnostic program or SSH client.
+
+1. For acquisition only, connect the authorized unit over wired ENET.
+   Run `python ssh_enable.py preflight` or choose **Preflight → Read snapshot
+   over ENET** in `python gui.py`. Automatic discovery stops on multiple
+   responses. Supply `--gateway ADDRESS` to select one explicitly. An optional
+   `--vin VIN` must match the MGU. Inspect the reported SVK.
+2. Keep the **whole folder** printed by the tool. A full pass over both
+   ranges takes time. Expect many minutes for 8,448 range reads plus identity
+   checks. An interrupted or failed run is unusable as a verified source.
+3. Disconnect the vehicle. Use local paths in place of BEFORE and AFTER.
+   The GUI menu also offers verification and comparison using folder pickers.
+
+```sh
+python ssh_enable.py verify-backup --backup "BEFORE"
+python ssh_enable.py restore-plan --backup "BEFORE" --dry-run
+python ssh_enable.py restore-plan --backup "BEFORE" --target "AFTER"
+```
+
+The planner always runs offline, including without the optional `--dry-run`.
+It prints JSON with the source SVK, CAFD, block count and blockers. With a
+target, it also compares VIN, raw SVK, CAFD and the sets and bytes of coding
+DIDs. `missing`, `additional` and `changed` are relative to BEFORE. These are
+observations only, including when identity differs. A structurally consistent
+but unverified target can help diagnose a lost CAFD. Check `target_verified`
+and `blockers`. Only a verified source is accepted. No command list or write
+payload is generated. **`can_restore` is always false**, even with zero differences.
+
+Exit 0 means the snapshot verified or the requested report was generated.
+Exit 1 indicates a failed operation, exit 2 a CLI usage error. Planning
+success says nothing about a vehicle's readiness. Offline commands bypass
+vehicle discovery, session logs and the SSH tool instance.
+
+## Snapshot format and failure modes
+
+The four files live in a unique folder under `data/preflight/` next to the
+source launcher or packaged executable. The folder name includes the VIN.
+Keep it private and encrypted at rest. The directory is ignored by Git.
+Capture skips the automatic session log. Explicit `--log` and `--verbose`
+may expose diagnostic bytes. Never attach raw backups or traces to public issues.
+
+* `backup.json` schema 2 records UTC capture start, VIN checks, parsed SVK,
+  CAFD, identification DIDs, coding bytes as hex, rejection counts, second-pass
+  SHA-256, `issues` and `verified`. The second digest covers the sorted coding
+  dictionary serialized by Python's `json.dumps(..., sort_keys=True)` in ASCII.
+* `coding_MGU.txt` lists the first pass in DID order. `RESTORE.txt` describes
+  the snapshot and its limits. Both are checked against the JSON.
+* `SHA256SUMS` is written last and covers all three files. Verification checks
+  the exact manifest against fixed filenames and the bytes on disk, then
+  checks the contents independently. Preserve LF endings when copying.
+  SHA-256 detects accidental damage. Anyone able to replace the entire folder
+  can also replace the hashes. No signature or authenticity claim is made.
+
+The existing [HSFZ transport](../mgu7/hsfz.py) sends UDS ReadDataByIdentifier
+(`0x22`). Both passes cover the project's entire candidate range
+`3000–3FFF`, with one identification scan of `F100–F1FF` between them.
+Only the exact out-of-range response `7F 22 31` counts as a gap. It says
+nothing about data available under different conditions. The old 16-gap
+cutoff could miss later blocks. An ambiguous response, wrong echo, empty
+payload, timeout or other rejection aborts acquisition. An unsupported
+identification DID returning another negative response can thus stop a run.
+
+The verifier checks both coding passes for agreement, nonempty coding,
+coverage counts, VIN consistency, parsed SVK against raw F101, supported
+BTLD, SWFL and a single usable CAFD. Missing or ambiguous CAFD, ID
+`FFFFFFFF`, and version `255.255.255` fail verification. Missing source
+HWEL is reported separately in planning. Older folders have no evidence of
+a second full scan and cannot be promoted just by recomputing checksums.
+Keep them as historical references.
+
+## Feasibility and further validation
+
+The review covered [open](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues?q=is%3Aissue%20is%3Aopen)
+and [closed issues](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues?q=is%3Aissue%20is%3Aclosed).
+These are field reports, not controlled protocol tests.
+
+* [#71](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/71)
+  reports different CAFD revisions with unchanged HWEL and BTLD, and an
+  invalidated CAFD on a later integration level. The successful recovery used
+  other tooling. The author did not restore from Preflight. The maintainer
+  describes Preflight as a reference. This checkout's GUI entry point
+  previously exposed no such action.
+* [#91](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/91)
+  distinguishes missing CAFD assignment from applying coding for an existing
+  revision. [#10](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/10),
+  [#29](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/29),
+  [#73](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/73)
+  and [#98](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root/issues/98)
+  raise separate concerns about persistence, camera, audio and calibration.
+  A matching DID dump cannot certify these functions or Digital Key pairings.
+
+CAFD identifies versioned coding definitions and rules. NCD (net coding
+data) represents concrete coding values associated with a definition.
+A record in the SVK identifies a revision without supplying its definitions.
+The mapping from raw DIDs to groups, offsets, masks, lengths and any required
+integrity data has not been established for these MGUs. No conversion by
+renaming or concatenating files is supported. VO coding derives vehicle
+defaults from FA (vehicle order) and matching rules. It can differ from
+personalized FDL settings. See the [coding data overview](https://services.bmwonlinetool.com/en/guides/bmw-coding-programming-activation/index)
+and [OpenCAFDMap's comparison documentation](https://github.com/shamair28/OpenCAFDMap#readme).
+
+[OpenCAFDMap](https://github.com/shamair28/OpenCAFDMap) provides useful
+read-only comparison concepts, but its NCD workflow uses E-Sys and matching
+data. [python-udsoncan](https://github.com/pylessard/python-udsoncan/blob/master/udsoncan/services/ReadDataByIdentifier.py)
+offers generic UDS codecs. Neither establishes the MGU-specific mapping.
+The implementation therefore reuses the repository's discovery, transport,
+echo validation and SVK parser. Flash, enrollment, key management and SSH
+modules supply no verified coding writer and are outside the plan.
+
+### Development plan for recovery
+
+1. Authorized bench captures paired with known-good reference coding,
+   exact CAFD, FA, actual ECU inventory, hardware, software and I-Step for
+   each supported variant. Demonstrate coverage and lossless offline
+   round trips, including sparse data and user changes.
+2. Validate CAFD compatibility and VO rules from lawfully available data.
+   Establish any required manufacturer authorization and signed coding
+   material for that specific ECU. No signer or bypass is provided.
+3. Obtain explicit approval before implementing writes. Validate any future
+   transfer, interruption recovery and rollback procedure on isolated
+   hardware. Require independent read-back, persistence across restarts,
+   fault checks and functional tests before claiming restoration.
+
+## Maps on cluster dependency report
+
+Use two existing local checkouts of [mgu-store](https://github.com/robertnisipeanu/mgu-store)
+and [idrive-apps](https://github.com/robertnisipeanu/idrive-apps).
+The HMI choice is explicit. No connection or automatic variant guess is made.
+
+```sh
+python -m mgu7.maps_plan "../mgu-store" "../idrive-apps" --hmi ID7
+python -m mgu7.maps_plan "../mgu-store" "../idrive-apps" --hmi ID8
+```
+
+The report follows `requires` from the Store and Maps apps, checks numeric
+minimum versions, HMI restrictions and cycles, and rejects unreviewed IDs.
+It reads only JSON metadata. On [Store 9d128a4](https://github.com/robertnisipeanu/mgu-store/tree/9d128a437123f7edc70dc6be021e761f84320089)
+and [apps 8afcf21](https://github.com/robertnisipeanu/idrive-apps/tree/8afcf2122ebf3f38fdda6ef2edf478f88d05b6d8)
+the Store requires `mgu-deploy`, `mgu-python`, `mgu-updater`, `mgu-render`,
+`mgu-store-fonts` and `mgu-store-guard` directly or indirectly. Maps adds
+`cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`. No unrelated
+app is selected. Absent tool HMI restrictions do not prove compatibility.
+
+A source dependency report cannot verify released packages, Store bootstrap
+behavior or installed state. The upstream Maps installation can patch
+phone projection services. No installation hook is evaluated here.
+Both upstream projects declare GPL-3.0-or-later with file-specific exceptions.
+See their [Store license](https://github.com/robertnisipeanu/mgu-store/blob/main/LICENSE)
+and [apps notices](https://github.com/robertnisipeanu/idrive-apps#license).
+No third-party source, binaries or BMW datasets are bundled by this change.
+
+## Tests
+
+Run `python -m unittest discover -s tests` with Tk and a display
+(`xvfb-run -a python -m unittest discover -s tests` on headless Linux).
+The suite uses synthetic data and a loopback gateway. The CI matrix covers
+Windows, Linux, Apple Silicon and Intel macOS. A configured job is not a
+successful run or hardware validation.

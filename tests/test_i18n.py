@@ -172,6 +172,18 @@ class GuiTests(unittest.TestCase):
         self.app._on_variant(gui.VARIANT_CHOICES[1][1])  # ID8 BDC3
         self.assertEqual(self.app._common_args()[-2:], ['--arch', 'id8-bdc3'])
 
+    def test_preflight_menu_keeps_offline_actions_separate(self):
+        with patch.object(self.app, '_run') as run, patch.object(
+                gui.filedialog, 'askdirectory', side_effect=['before', 'before', 'after', '']):
+            self.app.preflight_menu.invoke(0)
+            self.assertEqual(run.call_args.args[0][0], 'preflight')
+            self.app.preflight_menu.invoke(1)
+            self.assertEqual(run.call_args.args[0], ['verify-backup', '--backup', 'before'])
+            self.app.preflight_menu.invoke(2)
+            self.assertEqual(run.call_args.args[0], ['restore-plan', '--backup', 'before', '--target', 'after'])
+            self.app.preflight_menu.invoke(2)
+            self.assertEqual(run.call_count, 3)
+
     def test_ui_catalog_coverage(self):
         catalog = self.app.i18n.catalogs['zh-CN']['strings']
         for _, source in self.app._labels:

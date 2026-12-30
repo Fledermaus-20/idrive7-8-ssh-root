@@ -1,6 +1,11 @@
 {
   "name": "简体中文",
   "strings": {
+    "Read snapshot over ENET": "通过 ENET 读取快照",
+    "Verify snapshot offline…": "离线验证快照…",
+    "Compare snapshots offline…": "离线比较快照…",
+    "Original snapshot": "原始快照",
+    "Target snapshot": "目标快照",
     "BMW ID7 / ID8  •  root over ENET": "BMW ID7 / ID8  •  通过 ENET 开启 root SSH",
     "VIN": "VIN",
     "Detect VIN": "读取 VIN",

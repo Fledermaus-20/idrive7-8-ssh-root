@@ -1,5 +1,6 @@
 import argparse
 import datetime
+import json
 import os
 import sys
 import tempfile
@@ -113,6 +114,8 @@ class Tool:
             log('Found 1 ENET gateway.', '| VIN:', gateways[0].vin or 'not reported')
             args.gateway = gateways[0].ip
             if gateways[0].vin and args.vin and (gateways[0].vin != args.vin.strip().upper()):
+                if args.action == 'preflight':
+                    raise SystemExit('Discovered VIN differs from --vin. Snapshot cancelled.')
                 log('WARNING: discovered VIN %s differs from --vin %s - double-check the VIN before flashing.' % (gateways[0].vin, args.vin))
             if gateways[0].vin and not self.vin:
                 self.vin = gateways[0].vin
@@ -178,14 +181,13 @@ class Tool:
 
     def preflight(self):
         self.connect()
-        out_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'preflight')
+        out_root = os.path.join(HERE, 'data', 'preflight')
         result = preflight.backup(self.client, self.svk, out_root, vin=self.vin, log=log)
-        log('Coding backup written to %s' % result['folder'])
+        log('Read-only snapshot written to %s' % result['folder'])
         if not result['verified']:
-            log('WARNING: the coding read is incomplete or did not verify - do not rely on it as your only backup.')
+            log('FAILED:', ', '.join(result['issues']))
             return EXIT_ERROR
-        log('Done. Copy this folder off the machine before flashing.')
-        log('After flashing, re-code HU_MGU by vehicle order (E-Sys/BimmerCode); see RESTORE.txt in the folder.')
+        log('Snapshot verified. Full coding coverage and restoration are unproven.')
         return EXIT_OK
 
     def close(self):
@@ -892,7 +894,7 @@ class Tool:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='MGU ID7/ID8 SSH enable, status and close tool (flash-debug-mode + SSH-identity enroll).')
-    parser.add_argument('action', choices=('enable', 'flash', 'fix-key', 'close', 'disable', 'status', 'persist', 'preflight', 'enter-prog', 'exit-prog'), help='enable = enroll-only (re-open SSH on an already-flashed unit, no flashing); flash = flash the debug image + enroll; fix-key = re-flash carrying our root key in the unsigned region (repair for units that enroll + open port 22 but refuse login because their stock authorized_keys.root holds a different key - issue #2); persist = make SSH start on every boot then turn debug mode off (clears the B7F8E5 DTC); disable = revert persistence + stop debug/SSH; close = stop debug/SSH; status = read state; preflight = back up the MGU coding read-only over ENET before flashing (no extra adapter); enter-prog = put the MGU into the programming session (10 02); exit-prog = leave programming mode and reboot to normal (10 01 + 11 01) - recovery if a unit is stuck on the blue programming screen')
+    parser.add_argument('action', choices=('enable', 'flash', 'fix-key', 'close', 'disable', 'status', 'persist', 'preflight', 'verify-backup', 'restore-plan', 'enter-prog', 'exit-prog'), help='enable = enroll-only (re-open SSH on an already-flashed unit, no flashing); flash = flash the debug image + enroll; fix-key = re-flash carrying our root key in the unsigned region (repair for units that enroll + open port 22 but refuse login because their stock authorized_keys.root holds a different key - issue #2); persist = make SSH start on every boot then turn debug mode off (clears the B7F8E5 DTC); disable = revert persistence + stop debug/SSH; close = stop debug/SSH; status = read state; preflight = read a DID snapshot over ENET; verify-backup and restore-plan = offline only; enter-prog = put the MGU into the programming session (10 02); exit-prog = leave programming mode and reboot to normal (10 01 + 11 01) - recovery if a unit is stuck on the blue programming screen')
     parser.add_argument('--gateway', default='auto', help="ENET gateway/ZGW address, or 'auto' for UDP 6811 broadcast discovery (default: %(default)s)")
     parser.add_argument('--vin', help='17-char VIN (required for enable; written to the MGU with 2E F1 90)')
     parser.add_argument('--arch', default=ID7, choices=(ID7, ID8_BDC3, ID8_BCP), help='head-unit variant (default: %(default)s)')
@@ -907,7 +909,29 @@ def main(argv=None):
     parser.add_argument('--verbose', action='store_true', help='print every HSFZ frame')
     parser.add_argument('--log', metavar='PATH', help='write the full session log to PATH (default: an auto-named file under data/logs/)')
     parser.add_argument('--no-log', action='store_true', help='do not write a session log file to disk')
+    parser.add_argument('--backup', metavar='DIR', help='local snapshot for verify-backup or restore-plan')
+    parser.add_argument('--target', metavar='DIR', help='second local snapshot for restore-plan')
+    parser.add_argument('--dry-run', action='store_true', help='restore-plan only (always active)')
     args = parser.parse_args(argv)
+    if args.action != 'restore-plan' and (args.target is not None or args.dry_run):
+        parser.error('--target and --dry-run are only valid for restore-plan')
+    if args.action in ('verify-backup', 'restore-plan'):
+        if not args.backup:
+            parser.error('--backup DIR is required')
+        try:
+            if args.action == 'verify-backup':
+                data = preflight.verify_backup(args.backup)
+                print('Snapshot verified (%d blocks). Restoration unproven.' % len(data['coding']))
+            else:
+                print(json.dumps(preflight.restore_plan(args.backup, args.target), indent=2))
+            return EXIT_OK
+        except (ValueError, OSError) as exc:
+            print('FAILED:', exc, file=sys.stderr)
+            return EXIT_ERROR
+    if args.backup is not None:
+        parser.error('--backup is only valid for verify-backup or restore-plan')
+    if args.action == 'preflight' and not args.log:
+        args.no_log = True
     log_path = _open_session_log(args)
     if log_path:
         log('=== MGU-SSH session %s UTC | action=%s ===' % (
@@ -928,7 +952,11 @@ def main(argv=None):
         elif args.action == 'disable':
             return tool.disable()
         elif args.action == 'preflight':
-            return tool.preflight()
+            try:
+                return tool.preflight()
+            except (ValueError, OSError) as exc:
+                log('FAILED:', exc)
+                return EXIT_ERROR
         elif args.action == 'enter-prog':
             return tool.enter_prog()
         elif args.action == 'exit-prog':

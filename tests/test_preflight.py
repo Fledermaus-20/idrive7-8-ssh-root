@@ -1,4 +1,6 @@
 """Read-only coding backup checks, against a fake ENET gateway. No real vehicle, no writes."""
+import io
+import json
 import os
 import socket
 import struct
@@ -6,19 +8,21 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mgu7 import diag, hsfz, preflight
+import ssh_enable
 
 TESTER = 0xF4
 MGU = 0x63
 VIN = 'WBA00000000000000'
 
-# Present coding blocks, contiguous so the scan's silent-run cutoff doesn't stop early.
+# Include the very last DID after a long run of explicit negative responses.
 CODING = {0x3000: b'\x11\x22\x33', 0x3001: b'\xaa\xbb', 0x3002: b'\x01',
-          0x3003: b'\xde\xad\xbe\xef', 0x3004: b'\x00', 0x3005: b'\x7f\x7f'}
-IDENT = {0xF100: b'\x01\x02', 0xF101: b'SVK', 0xF102: b'\x03'}
+          0x3003: b'\xde\xad\xbe\xef', 0x3004: b'\x00', 0x3005: b'\x7f\x7f', 0x3FFF: b'\x23'}
+IDENT = {0xF100: b'\x01\x02', 0xF102: b'\x03'}
 
 
 def _svk_record(cls, ident, a, b, c):
@@ -27,30 +31,39 @@ def _svk_record(cls, ident, a, b, c):
 
 # 62 F1 01 + records (BTLD 00003F36 makes it a supported MGU; one CAFD, one SWFL)
 SVK = bytes.fromhex('62F101') + (
+    _svk_record(0x01, 0x0000786A, 1, 3, 2) +      # HWEL
     _svk_record(0x06, 0x00003F36, 30, 16, 6) +     # BTLD
     _svk_record(0x08, 0x00005CC5, 30, 16, 2) +     # SWFL
     _svk_record(0x05, 0x00003E52, 8, 10, 128))     # CAFD
 
 
-def _uds_response(payload):
-    """Build the UDS response for one 0x22 read, or a negative for an absent DID."""
-    did = (payload[1] << 8) | payload[2]
-    head = bytes((0x62, payload[1], payload[2]))
-    if did == 0xF101:
-        return SVK
-    if did == 0xF190:
-        return head + VIN.encode('ascii')
-    if did in CODING:
-        return head + CODING[did]
-    if did in IDENT:
-        return head + IDENT[did]
-    return bytes((0x7F, 0x22, 0x31))               # requestOutOfRange
+class SimulatedMGU:
+    def __init__(self, svk=SVK, coding=CODING, vin=VIN):
+        self.svk = svk
+        self.vin = vin
+        self.coding = coding
+
+    def request(self, dst, payload, profile):
+        assert dst == MGU and len(payload) == 3 and payload[0] == 0x22
+        did = int.from_bytes(payload[1:], 'big')
+        if did == 0xF101:
+            reply = self.svk
+        elif did == 0xF190:
+            reply = b'\x62\xf1\x90' + self.vin.encode('ascii')
+        elif did in IDENT:
+            reply = b'\x62' + payload[1:] + IDENT[did]
+        elif did in self.coding:
+            reply = b'\x62' + payload[1:] + self.coding[did]
+        else:
+            reply = b'\x7f\x22\x31'
+        return [hsfz.T(hsfz.TYPE_DIAG, MGU, TESTER, reply)]
 
 
 class FakeGateway:
     """Answers 0x22 reads over HSFZ and records every UDS service id it was sent."""
 
     def __init__(self):
+        self.unit = SimulatedMGU()
         self.sids = []
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -77,7 +90,7 @@ class FakeGateway:
                     buf = buf[6 + length:]
                     if payload:
                         self.sids.append(payload[0])
-                    resp = _uds_response(payload)
+                    resp = self.unit.request(dst, payload, None)[0].payload
                     body = bytes((dst, TESTER)) + resp
                     conn.sendall(struct.pack('>IH', len(body), hsfz.TYPE_DIAG) + body)
         except OSError:
@@ -91,6 +104,10 @@ class FakeGateway:
 
 class PreflightTests(unittest.TestCase):
     def setUp(self):
+        # Skip only the inter-request quiet window on the loopback gateway.
+        quiet = patch.object(preflight.P_CODING, 'quiet_ms', 0)
+        quiet.start()
+        self.addCleanup(quiet.stop)
         self.gw = FakeGateway()
         self.client = hsfz.EnetClient('127.0.0.1', self.gw.port)
         self.client.connect()
@@ -129,23 +146,146 @@ class PreflightTests(unittest.TestCase):
     def test_verify_flags_a_changing_block(self):
         # a gateway whose coding read differs the second time must not verify
         svk = diag.read_svk(self.client)
-        flip = {'n': 0}
-        original = preflight._read_did
-
-        def flaky(client, dst, ident, profile=preflight.P_CODING):
-            if ident == 0x3000:
-                flip['n'] += 1
-                if flip['n'] == 2:
-                    return b'\x99\x99\x99'      # second read of 0x3000 differs
-            return original(client, dst, ident, profile)
-
         with tempfile.TemporaryDirectory() as tmp:
-            preflight._read_did = flaky
-            try:
+            with patch.object(preflight, '_read_did', changing_reader(0x3000, CODING[0x3000])):
                 result = preflight.backup(self.client, svk, tmp, log=lambda *a: None)
-            finally:
-                preflight._read_did = original
             self.assertFalse(result['verified'])
+            with self.assertRaisesRegex(ValueError, 'disagree'):
+                preflight.verify_backup(result['folder'])
+
+    def test_cli_preflight_uses_only_reads_and_no_default_trace(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ssh_enable, 'HERE', tmp), \
+                patch.object(hsfz, 'EnetClient', return_value=self.client), \
+                patch.object(self.client, 'connect'), patch('sys.stdout', io.StringIO()):
+            self.assertEqual(ssh_enable.main(['preflight', '--gateway', '127.0.0.1']), 0)
+            folder, = Path(tmp, 'data/preflight').iterdir()
+            self.assertTrue(preflight.verify_backup(folder)['verified'])
+            self.assertFalse(Path(tmp, 'data/logs').exists())
+        self.assertEqual(set(self.gw.sids), {0x22})
+
+
+def changing_reader(did, first):
+    original = preflight._read_did
+    values = iter([first, b'changed'])
+
+    def read(client, dst, ident):
+        return next(values) if ident == did else original(client, dst, ident)
+    return read
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name, 'Daten ä')
+        self.original = self.capture()
+        self.folder = Path(self.original['folder'])
+
+    def capture(self, **kw):
+        client = SimulatedMGU(**kw)
+        return preflight.backup(client, diag.read_svk(client), self.root, log=lambda *_: None)
+
+    def test_early_abort_leaves_no_snapshot(self):
+        client = SimulatedMGU()
+        svk = diag.read_svk(client)
+        with self.assertRaisesRegex(ValueError, 'VIN'):
+            preflight.backup(client, svk, self.root, vin=VIN[:-1] + '1')
+        with patch.object(client, 'request', side_effect=hsfz.HsfzError('Timeout')):
+            with self.assertRaises(hsfz.HsfzError):
+                preflight.backup(client, svk, self.root)
+        self.assertEqual(list(self.root.iterdir()), [self.folder])
+
+    def test_incomplete_or_corrupt_folder(self):
+        for name in (*preflight.FILES, 'SHA256SUMS'):
+            with self.subTest(name=name):
+                path = self.folder / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    preflight.verify_backup(self.folder)
+                path.write_bytes(original + b'!')
+                with self.assertRaises(ValueError):
+                    preflight.restore_plan(self.folder)
+                path.write_bytes(original)
+
+    def test_rehashed_but_inconsistent_files(self):
+        path = self.folder / 'backup.json'
+        original = path.read_bytes()
+        for change in ({'schema': 1}, {'coding': {}}, {'coding': {'3000': 'ab'}},
+                       {'coding': {'3000': 'a'}}, {'coding': {'FFFF': 'aa'}},
+                       {'cafd': 'none'}, {'vin_after': 'UNKNOWN'}, {'verified': 1},
+                       {'svk': []}, {'out_of_range': None}, {'second_sha256': 'wrong'}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**json.loads(original), **change}), encoding='utf-8')
+                self.rehash()
+                with self.assertRaises(ValueError):
+                    preflight.verify_backup(self.folder)
+        path.write_bytes(original)
+        (self.folder / 'coding_MGU.txt').write_bytes(b'3000: 1234')
+        self.rehash()
+        with self.assertRaisesRegex(ValueError, 'disagrees'):
+            preflight.verify_backup(self.folder)
+
+    def rehash(self):
+        files = {name: (self.folder / name).read_bytes() for name in preflight.FILES}
+        (self.folder / 'SHA256SUMS').write_bytes(preflight._checksums(files).encode('ascii'))
+
+    def test_only_exact_out_of_range_is_a_gap(self):
+        client = SimulatedMGU()
+        frame = hsfz.T(hsfz.TYPE_DIAG, MGU, TESTER, b'\x7f\x22\x31')
+        for frames in ([], [frame, frame], [hsfz.T(hsfz.TYPE_DIAG, 1, TESTER, frame.payload)]):
+            with patch.object(client, 'request', return_value=frames), self.assertRaises(hsfz.HsfzError):
+                preflight._read_did(client, MGU, 0x3000)
+        for reply in ('7f2278', '7f2221', '7f2233', '7f1031', '623000', '623001ff', '7f223100'):
+            frame = hsfz.T(hsfz.TYPE_DIAG, MGU, TESTER, bytes.fromhex(reply))
+            with patch.object(client, 'request', return_value=[frame]), self.assertRaises(hsfz.HsfzError):
+                preflight._read_did(client, MGU, 0x3000)
+
+    def test_second_scan_catches_new_block(self):
+        with patch.object(preflight, '_read_did', changing_reader(0x3100, None)):
+            self.assertFalse(self.capture()['verified'])
+
+    def test_invalid_cafd_or_empty_capture_cannot_be_a_source(self):
+        for kwargs in ({'svk': SVK[:-8]}, {'svk': SVK + SVK[-8:]},
+                       {'svk': SVK[:-3] + b'\xff' * 3}, {'coding': {}}):
+            target = self.capture(**kwargs)
+            self.assertFalse(target['verified'])
+            with self.assertRaises(ValueError):
+                preflight.restore_plan(target['folder'])
+            plan = preflight.restore_plan(self.folder, target['folder'])
+            self.assertFalse(plan['target_verified'])
+            self.assertFalse(plan['can_restore'])
+
+    def test_identity_change_and_sparse_diff(self):
+        blocks = dict(CODING)
+        del blocks[0x3001]
+        blocks.update({0x3000: b'x', 0x3FFE: b'y'})
+        other = self.capture(svk=SVK[:-1] + bytes([124]), coding=blocks, vin=VIN[:-1] + '1')
+        plan = preflight.restore_plan(self.folder, other['folder'])
+        self.assertEqual(plan['missing'], ['3001'])
+        self.assertEqual(plan['additional'], ['3FFE'])
+        self.assertEqual(plan['changed'], ['3000'])
+        for reason in ('VIN mismatch', 'CAFD mismatch', 'SVK mismatch'):
+            self.assertIn(reason, plan['blockers'])
+        self.assertFalse(plan['can_restore'])
+
+    def test_offline_cli_never_connects_or_opens_log(self):
+        args = ['--backup', str(self.folder)]
+        with patch('socket.socket', side_effect=AssertionError), patch.object(ssh_enable, 'Tool') as tool, \
+                patch.object(ssh_enable, '_open_session_log') as log, \
+                patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(ssh_enable.main(['restore-plan', '--dry-run', *args, '--target', str(self.folder)]), 0)
+            plan = json.loads(out.getvalue())
+            self.assertTrue(plan['dry_run'])
+            self.assertFalse(plan['can_restore'])
+            self.assertEqual(plan['changed'], [])
+            self.assertEqual(ssh_enable.main(['verify-backup', *args]), 0)
+            (self.folder / 'SHA256SUMS').unlink()
+            self.assertEqual(ssh_enable.main(['restore-plan', *args]), 1)
+            with self.assertRaises(SystemExit):
+                ssh_enable.main(['flash', '--dry-run'])
+            tool.assert_not_called()
+            log.assert_not_called()
 
 
 if __name__ == '__main__':

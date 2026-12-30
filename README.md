@@ -53,6 +53,17 @@ Optionally (advanced, off by default) it can give a car its own **unique SSH key
 pip install -r requirements.txt     # one dependency: cryptography
 ```
 
+## Read-only Preflight on Windows, Linux and macOS
+
+Use the **Preflight** menu in the source GUI or run `python ssh_enable.py preflight`
+on an authorized vehicle. Check a saved folder with `python ssh_enable.py verify-backup --backup DIR`.
+Compare two folders offline with `python ssh_enable.py restore-plan --backup BEFORE --target AFTER`.
+**A verified snapshot does not establish that the coding can be restored.**
+These actions never flash, enable SSH, write coding or install apps.
+
+See the [Preflight guide](docs/preflight.md) for the file format, limitations,
+tests, findings from issue #71 and the offline MGU Store / Maps on cluster plan.
+
 ## ⚠️ Back up your coding before flashing ⚠️ 
 
 **`flash` reprograms the head unit and will wipe its coding / CAFD definitions.**

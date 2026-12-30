@@ -14,7 +14,7 @@ import sys
 import threading
 
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 if getattr(sys, "frozen", False):
     HERE = os.path.dirname(os.path.abspath(sys.executable))
@@ -438,6 +438,7 @@ class App:
         tag = next(tag for tag, data in self.i18n.catalogs.items()
                    if data['name'] == self.language.get())
         self.i18n.select(tag)
+        self._label_preflight()
         for widget, source in self._labels:
             widget.configure(text=self.i18n.t(source))
         self.status.configure(text=self.i18n.t("Working…" if self._is_busy else "Ready."))
@@ -494,16 +495,41 @@ class App:
         self.status.configure(text=self.i18n.t("Working…" if on else "Ready."))
 
     def _build_menu(self):
-        """A small 'Recovery' menu for the programming-mode helpers - kept out of
-        the main one-click flow since they are only for getting a unit unstuck."""
+        """Keep read-only snapshots separate from programming-mode helpers."""
         menubar = tk.Menu(self.root, bg=PANEL, fg=TEXT, activebackground=ACCENT,
                           activeforeground="#ffffff", borderwidth=0)
+        self.preflight_menu = tk.Menu(menubar, tearoff=0)
+        self.preflight_menu.add_command(command=lambda: self._run(
+            ["preflight"] + self._common_args(), "Preflight"))
+        self.preflight_menu.add_command(command=lambda: self._offline("verify-backup"))
+        self.preflight_menu.add_command(command=lambda: self._offline("restore-plan"))
+        self._label_preflight()
+        menubar.add_cascade(label="Preflight", menu=self.preflight_menu)
         recovery = tk.Menu(menubar, tearoff=0, bg=PANEL, fg=TEXT, activebackground=ACCENT,
                            activeforeground="#ffffff", borderwidth=0)
         recovery.add_command(label="Enter programming mode…", command=self.do_enter_prog)
         recovery.add_command(label="Exit programming mode (recovery)…", command=self.do_exit_prog)
         menubar.add_cascade(label="Recovery", menu=recovery)
         self.root.config(menu=menubar)
+
+    def _label_preflight(self):
+        labels = ("Read snapshot over ENET", "Verify snapshot offline…", "Compare snapshots offline…")
+        for index, label in enumerate(labels):
+            self.preflight_menu.entryconfigure(index, label=self.i18n.t(label))
+
+    def _offline(self, action):
+        if self._is_busy:
+            return
+        folder = filedialog.askdirectory(title=self.i18n.t("Original snapshot"), mustexist=True)
+        if not folder:
+            return
+        args = [action, "--backup", folder]
+        if action == "restore-plan":
+            target = filedialog.askdirectory(title=self.i18n.t("Target snapshot"), mustexist=True)
+            if not target:
+                return
+            args += ["--target", target]
+        self._run(args, action)
 
     def _common_args(self):
         args = ["--yes"]
