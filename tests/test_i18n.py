@@ -222,7 +222,7 @@ class GuiTests(unittest.TestCase):
         self.root.deiconify()
         self.root.update_idletasks()
         buttons = self.app.preflight_buttons
-        self.assertEqual(len(buttons), 5)
+        self.assertEqual(len(buttons), 6)
         for button in buttons:
             self.assertTrue(button.winfo_ismapped())
             self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
@@ -258,6 +258,15 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ['inspect-ncd', '--ncd', 'car.ncd', '--backup', 'before'])
             self.app.preflight_buttons[4].invoke()
             self.assertEqual(run.call_count, 2)
+
+    def test_export_button_selects_snapshot_and_new_file_only(self):
+        with patch.object(self.app, '_run') as run, patch.object(
+                gui.filedialog, 'askdirectory', return_value='before'), patch.object(
+                gui.filedialog, 'asksaveasfilename', side_effect=['out.ncd', '']):
+            self.app.preflight_buttons[5].invoke()
+            self.assertEqual(run.call_args.args[0], ['export-ncd', '--backup', 'before', '--output', 'out.ncd'])
+            self.app.preflight_buttons[5].invoke()
+            self.assertEqual(run.call_count, 1)
 
     def test_ui_catalog_coverage(self):
         catalog = self.app.i18n.catalogs['zh-CN']['strings']

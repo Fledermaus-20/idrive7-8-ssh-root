@@ -270,7 +270,7 @@ class App:
         self._section(tools, "OFFLINE  /  SNAPSHOTS", GREEN, BG).grid(
             row=0, column=1, columnspan=2, sticky="w", padx=(12, 0))
         self._section(tools, "OFFLINE  /  BIMMERCODE", GREEN, BG).grid(
-            row=0, column=3, columnspan=2, sticky="w", padx=(12, 0))
+            row=0, column=3, columnspan=3, sticky="w", padx=(12, 0))
         self.preflight_buttons = []
         for column, (label, command) in enumerate((
             ("Save snapshot", lambda: self._run(["preflight"] + self._common_args(), "Preflight")),
@@ -278,11 +278,12 @@ class App:
             ("Compare snapshots…", lambda: self._offline("restore-plan")),
             ("Inspect NCD…", lambda: self._offline("inspect-ncd", with_snapshot=False)),
             ("Compare NCD…", lambda: self._offline("inspect-ncd")),
+            ("Export NCD…", lambda: self._offline("export-ncd")),
         )):
             tools.columnconfigure(column, weight=1)
             button = self._label(ttk.Button, tools, label, command=command,
                                  style="Detect.TButton" if column == 0 else "Ghost.TButton")
-            gap = (0, 12, 6, 12, 6)[column]
+            gap = (0, 12, 6, 12, 6, 6)[column]
             button.grid(row=1, column=column, sticky="nsew", pady=(7, 0), padx=(gap, 0))
             self.preflight_buttons.append(button)
 
@@ -638,6 +639,13 @@ class App:
             if not folder:
                 return
             args += ["--backup", folder]
+        if action == "export-ncd":
+            output = filedialog.asksaveasfilename(
+                title=self.i18n.t("Experimental NCD export — choose a new file"),
+                defaultextension=".ncd", filetypes=[("NCD", "*.ncd")])
+            if not output:
+                return
+            args += ["--output", output]
         if action == "restore-plan":
             target = filedialog.askdirectory(title=self.i18n.t("Target snapshot"), mustexist=True)
             if not target:

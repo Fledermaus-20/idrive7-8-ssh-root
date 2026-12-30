@@ -10,11 +10,11 @@ The project's existing programming and SSH actions remain separate.
 | Capability | Status | Evidence and limits |
 | --- | --- | --- |
 | ENET discovery, SVK and identity | Existing, reused | The supported BTLD filter remains in place. A matching BTLD alone cannot identify a compatible coding version. |
-| Read-only capture | Experimental on hardware | Tested with a simulated MGU and loopback HSFZ gateway. No real ID7 or ID8 acceptance test. |
+| Read-only capture | Experimental on hardware | One real snapshot and paired NCD checked offline, plus simulated gateway tests. No general ID7 or ID8 coverage claim. |
 | File verification and comparison | Implemented offline | Detects inconsistent evidence, damage and observed DID differences. Completeness of BMW coding remains unknown. |
-| BimmerCode NCD inspection | Experimental, offline | One real S-record export inspected. DID comparison tested with synthetic data only. |
+| BimmerCode NCD inspection and export | Experimental, offline | One paired snapshot reproduced the complete 7,403-byte reference file. Export accepts one observed layout only. |
 | MGU Store and Maps on cluster | Offline dependency report | Reads local source manifests. No packages, patches or installation. |
-| NCD creation, CAFD assignment, VO coding, writing and functional recovery | Unavailable | No validated write path or permission to write. |
+| CAFD assignment, VO coding, writing and functional recovery | Unavailable | No validated write path or permission to write. |
 
 ## Run from source
 
@@ -49,7 +49,10 @@ target, it also compares VIN, raw SVK, CAFD and the sets and bytes of coding
 DIDs. `missing`, `additional` and `changed` are relative to BEFORE. These are
 observations only, including when identity differs. A structurally consistent
 but unverified target can help diagnose a lost CAFD. Check `target_verified`
-and `blockers`. Only a verified source is accepted. No command list or write
+and `blockers`. Only a verified source is accepted. `same_cafd_revision` compares
+the exact CAFD identifier and revision for verified snapshots with the same VIN.
+It is null when the target is absent, unverified or belongs to a different
+VIN. Even a match cannot establish compatibility with changed firmware or I-Step. No command list or write
 payload is generated. **`can_restore` is always false**, even with zero differences.
 
 Exit 0 means the snapshot verified or the requested report was generated.
@@ -81,11 +84,38 @@ fingerprint, counts and the header identity. No coding values are printed.
 The optional comparison requires the same CAFD revision. It **assumes**
 each address prefix corresponds to a DID and compares the grouped bytes
 without conversion. `identical` counts equal groups. `changed`, `only_ncd`
-and `only_snapshot` list candidate identifiers. This is a hypothesis tested
-with synthetic fixtures. A matching header does not establish vehicle
+and `only_snapshot` list candidate identifiers. This mapping matched all 23 groups in one real pair. A matching header does not establish vehicle
 identity. Valid records cannot establish that all expected groups are present,
 that the snapshot captures all settings or that either file can be restored.
 No BimmerUtility format compatibility has been verified.
+
+## Experimental NCD export
+
+In **Offline / BimmerCode**, click **Export NCD…**, select the original
+snapshot directory and choose a new local filename. The CLI equivalent is
+
+```sh
+python ssh_enable.py export-ncd --backup "BEFORE" --output "CAFD_00003E52_008_010_124.ncd"
+```
+
+The exporter accepts only verified schema 2 snapshots with CAFD
+`00003E52_008.010.124` and the exact observed DID set and lengths.
+It takes the S0 header from the captured F101 CAFD record and writes
+`3000–3016` as 32-byte S2 chunks with a final S5 count. The seven-byte
+`37FE` was absent from the reference NCD and remains in the snapshot.
+Its meaning is unknown. The exporter checks the generated records against
+the source, creates the file exclusively, then reads it back. Existing
+files are never overwritten. Keep exported files private.
+
+One real export matched its independent BimmerCode reference byte for byte,
+including line endings, all 102 data records and the checksums. The exporter
+does not read that reference. To check a second pair offline, run
+**Inspect NCD…** on both files and compare their SHA-256 fingerprints.
+
+[BimmerUtility NCD Compare](https://www.bimmerutility.com/ncd-compare)
+can compare two files offline. Import of this export in that application
+has not been tested. There is no validated write-back, signing or
+post-flash compatibility check. A successful export is no basis to flash.
 
 ## Snapshot format and failure modes
 

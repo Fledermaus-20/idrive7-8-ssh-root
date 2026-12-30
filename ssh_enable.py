@@ -894,7 +894,7 @@ class Tool:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='MGU ID7/ID8 SSH enable, status and close tool (flash-debug-mode + SSH-identity enroll).')
-    parser.add_argument('action', choices=('enable', 'flash', 'fix-key', 'close', 'disable', 'status', 'persist', 'preflight', 'verify-backup', 'restore-plan', 'inspect-ncd', 'enter-prog', 'exit-prog'), help='enable = enroll-only (re-open SSH on an already-flashed unit, no flashing); flash = flash the debug image + enroll; fix-key = re-flash carrying our root key in the unsigned region (repair for units that enroll + open port 22 but refuse login because their stock authorized_keys.root holds a different key - issue #2); persist = make SSH start on every boot then turn debug mode off (clears the B7F8E5 DTC); disable = revert persistence + stop debug/SSH; close = stop debug/SSH; status = read state; preflight = read a DID snapshot over ENET; verify-backup, inspect-ncd and restore-plan = offline only; enter-prog = put the MGU into the programming session (10 02); exit-prog = leave programming mode and reboot to normal (10 01 + 11 01) - recovery if a unit is stuck on the blue programming screen')
+    parser.add_argument('action', choices=('enable', 'flash', 'fix-key', 'close', 'disable', 'status', 'persist', 'preflight', 'verify-backup', 'restore-plan', 'inspect-ncd', 'export-ncd', 'enter-prog', 'exit-prog'), help='enable = enroll-only (re-open SSH on an already-flashed unit, no flashing); flash = flash the debug image + enroll; fix-key = re-flash carrying our root key in the unsigned region (repair for units that enroll + open port 22 but refuse login because their stock authorized_keys.root holds a different key - issue #2); persist = make SSH start on every boot then turn debug mode off (clears the B7F8E5 DTC); disable = revert persistence + stop debug/SSH; close = stop debug/SSH; status = read state; preflight = read a DID snapshot over ENET; verify-backup, inspect-ncd, export-ncd and restore-plan = offline only; enter-prog = put the MGU into the programming session (10 02); exit-prog = leave programming mode and reboot to normal (10 01 + 11 01) - recovery if a unit is stuck on the blue programming screen')
     parser.add_argument('--gateway', default='auto', help="ENET gateway/ZGW address, or 'auto' for UDP 6811 broadcast discovery (default: %(default)s)")
     parser.add_argument('--vin', help='17-char VIN (required for enable; written to the MGU with 2E F1 90)')
     parser.add_argument('--arch', default=ID7, choices=(ID7, ID8_BDC3, ID8_BCP), help='head-unit variant (default: %(default)s)')
@@ -910,6 +910,7 @@ def main(argv=None):
     parser.add_argument('--log', metavar='PATH', help='write the full session log to PATH (default: an auto-named file under data/logs/)')
     parser.add_argument('--no-log', action='store_true', help='do not write a session log file to disk')
     parser.add_argument('--ncd', metavar='FILE', help='local BimmerCode export for inspect-ncd')
+    parser.add_argument('--output', metavar='FILE', help='new local .ncd file for experimental export-ncd')
     parser.add_argument('--backup', metavar='DIR', help='local snapshot for offline checks')
     parser.add_argument('--target', metavar='DIR', help='second local snapshot for restore-plan')
     parser.add_argument('--dry-run', action='store_true', help='restore-plan only (always active)')
@@ -918,12 +919,17 @@ def main(argv=None):
         parser.error('--target and --dry-run are only valid for restore-plan')
     if (args.action == 'inspect-ncd') != (args.ncd is not None):
         parser.error('inspect-ncd requires --ncd FILE and only inspect-ncd accepts it')
-    if args.action in ('verify-backup', 'restore-plan', 'inspect-ncd'):
+    if (args.action == 'export-ncd') != (args.output is not None):
+        parser.error('export-ncd requires --output FILE and only export-ncd accepts it')
+    if args.action in ('verify-backup', 'restore-plan', 'inspect-ncd', 'export-ncd'):
         if args.action != 'inspect-ncd' and not args.backup:
             parser.error('--backup DIR is required')
         try:
             if args.action == 'inspect-ncd':
                 print(json.dumps(ncd.inspect_ncd(args.ncd, args.backup), indent=2))
+            elif args.action == 'export-ncd':
+                print(json.dumps(ncd.export_ncd(args.backup, args.output), indent=2))
+                print('Experimental export verified locally. Import and restoration unproven.', file=sys.stderr)
             elif args.action == 'verify-backup':
                 data = preflight.verify_backup(args.backup)
                 print('Snapshot verified (%d blocks). Restoration unproven.' % len(data['coding']))

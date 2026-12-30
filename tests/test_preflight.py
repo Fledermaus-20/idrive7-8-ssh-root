@@ -302,6 +302,62 @@ class SnapshotTests(unittest.TestCase):
             ncd.inspect_ncd(path, other['folder'])
         self.assertEqual(path.read_bytes(), content)
 
+    def test_export_from_snapshot_alone_matches_expected_s_records(self):
+        coding = {0x3000 + i: bytes(range(n)) for i, n in enumerate(ncd._LENGTHS_124)}
+        coding[0x37FE] = b'unknown'
+        svk = SVK[:-1] + bytes([124])
+        source = self.capture(svk=svk, coding=coding)
+        output = self.root / 'offline export.ncd'
+        with patch('socket.socket', side_effect=AssertionError), patch.object(ssh_enable, 'Tool') as tool, \
+                patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()):
+            args = ['export-ncd', '--backup', source['folder'], '--output', str(output)]
+            self.assertEqual(ssh_enable.main(args), 0)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report['payload_bytes'], 2968)
+            self.assertEqual(report['identical'], 23)
+            self.assertEqual(report['only_snapshot'], ['37FE'])
+            self.assertFalse(report['can_restore'])
+            with self.assertRaises(SystemExit):
+                ssh_enable.main(['flash', '--output', str(output)])
+            tool.assert_not_called()
+        lines = [_srec('S0', b'\0\0' + svk[-7:])]
+        for did in range(0x3000, 0x3017):
+            for i in range(0, len(coding[did]), 32):
+                address = (did * 256 + i).to_bytes(3, 'big')
+                lines.append(_srec('S2', address + coding[did][i:i + 32]))
+        lines.append(_srec('S5', (102).to_bytes(2, 'big')))
+        expected = ('\r\n'.join(lines).upper() + '\r\n\n').encode('ascii')
+        self.assertEqual(output.read_bytes(), expected)
+        with self.assertRaises(FileExistsError):
+            ncd.export_ncd(source['folder'], output)
+        self.assertEqual(output.read_bytes(), expected)
+
+    def test_export_refuses_unverified_or_unrecognized_layouts(self):
+        output = self.root / 'refused.ncd'
+        with self.assertRaisesRegex(ValueError, 'CAFD'):
+            ncd.export_ncd(self.folder, output)
+        svk = SVK[:-1] + bytes([124])
+        complete = {0x3000 + i: bytes(n) for i, n in enumerate(ncd._LENGTHS_124)}
+        for blocks in (complete, {**complete, 0x37FE: bytes(7), 0x3003: b'x'},
+                       {**complete, 0x37FE: bytes(7), 0x3800: b'y'}):
+            snapshot = self.capture(svk=svk, coding=blocks)
+            with self.assertRaisesRegex(ValueError, 'DID set'):
+                ncd.export_ncd(snapshot['folder'], output)
+        (self.folder / 'SHA256SUMS').unlink()
+        with self.assertRaisesRegex(ValueError, 'SHA256SUMS'):
+            ncd.export_ncd(self.folder, output)
+        self.assertFalse(output.exists())
+
+    def test_cafd_revision_comparison_never_authorizes_restore(self):
+        self.assertIsNone(preflight.restore_plan(self.folder)['same_cafd_revision'])
+        for target, expected in ((self.original, True),
+                                 (self.capture(svk=SVK[:-1] + bytes([124])), False),
+                                 (self.capture(svk=SVK[:-3] + b'\xff' * 3), None),
+                                 (self.capture(vin=VIN[:-1] + '1'), None)):
+            plan = preflight.restore_plan(self.folder, target['folder'])
+            self.assertIs(plan['same_cafd_revision'], expected)
+            self.assertFalse(plan['can_restore'])
+
     def test_ncd_rejects_malformed_and_truncated_files(self):
         path = self.root / 'bad.ncd'
         header = _srec('S0', b'\0\0' + SVK[-7:])

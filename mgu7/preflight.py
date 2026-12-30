@@ -215,7 +215,7 @@ def restore_plan(folder, target=None):
                 'Write-back not validated']
     plan = {'dry_run': True, 'can_restore': False, 'blockers': blockers,
             'source_svk': source['svk'], 'source_blocks': len(source['coding']),
-            'source_cafd': source['cafd']}
+            'source_cafd': source['cafd'], 'same_cafd_revision': None}
     if not any(r.startswith('HWEL ') for r in source['svk']):
         blockers.append('Missing source HWEL')
     if target is None:
@@ -227,6 +227,8 @@ def restore_plan(folder, target=None):
     plan['target_cafd'] = current['cafd']
     if current['vin'] != source['vin']:
         blockers.append('VIN mismatch')
+    elif current['verified']:
+        plan['same_cafd_revision'] = current['cafd'] == source['cafd']
     if current['cafd'] != source['cafd']:
         blockers.append('CAFD mismatch')
     if current['identification'].get('F101') != source['identification']['F101']:
