@@ -34,7 +34,7 @@ proprietary diagnostic program or SSH client.
    ranges takes time. Expect many minutes for 8,448 range reads plus identity
    checks. An interrupted or failed run is unusable as a verified source.
 3. Disconnect the vehicle. Use local paths in place of BEFORE and AFTER.
-   In the same row, **Verify snapshot…** and **Compare snapshots…** open
+   In the same row, **Backup report…** and **Compare snapshots…** open
    local folder pickers. Only **Save snapshot** connects to the vehicle.
 
 ```sh
@@ -59,6 +59,68 @@ Exit 0 means the snapshot verified or the requested report was generated.
 Exit 1 indicates a failed operation, exit 2 a CLI usage error. Planning
 success says nothing about a vehicle's readiness. Offline commands bypass
 vehicle discovery, CLI diagnostic traces and the SSH tool instance.
+
+## Vehicle evidence
+
+**Save snapshot** opens a report after the files pass the read-back check.
+**Backup report…** rechecks a saved folder, including its SHA-256 manifest.
+Missing or corrupt files stop the report and show an error in the log. A
+consistent folder with failed scan checks displays the reasons in the report.
+Green checks apply only to the named checks. Older schema 2 backups show
+missing gateway data. The tool cannot reconstruct it from the CAFD or VIN.
+
+After both coding passes, Preflight requests the physical gateway VIN
+(`0x10`, DID `F190`). A different valid VIN fails verification. An unavailable
+VIN skips all three additional reads. Only on a match does the tool use
+ReadDataByIdentifier (`0x22`) for these VCM records. Failed or unsupported
+reads are recorded as null. They leave the MGU scan result intact.
+
+| Record | Saved evidence | Offline interpretation |
+| --- | --- | --- |
+| `100B` | I-Step bytes | Experimental current, previous and factory levels in record order. Only one to three whole 8-byte records with plausible series, year, month and patch are displayed. Other layouts stay raw. |
+| `3F06` | Vehicle order (FA/VO) bytes | Size and raw differences. Binary option decoding remains unverified. |
+| `3F07` | Gateway ECU list | Tentative configured addresses only when the two-byte count matches the number of unique address bytes. This cannot prove presence, communication or software versions. No other ECUs are queried. |
+| MGU `F101` | Head-unit SVK | Recognized MGU components only. A complete vehicle SVT remains unverified. |
+
+These are experimental reads for ID7/ID8. See the [MGU read-only example](https://gist.github.com/AleksanderKubiak/1d8e280a9b07b10199057503db72f728),
+[gateway DID reference](https://github.com/HadiCherkaoui/klartext/blob/c711b2003aa8e1dafc2cfa7cc143840dee72d416/docs/protocol-reference.md),
+[binary I-Step records](https://github.com/HadiCherkaoui/klartext/blob/c711b2003aa8e1dafc2cfa7cc143840dee72d416/crates/client/src/client.rs#L668-L693)
+and [provisional address layout](https://github.com/HadiCherkaoui/klartext/blob/c711b2003aa8e1dafc2cfa7cc143840dee72d416/crates/uds/src/identity.rs).
+The capture evidence for record order comes from another vehicle platform.
+The tests here use a simulated gateway.
+
+**Compare snapshots…** distinguishes a changed CAFD identifier from a changed
+revision. It flags a different vehicle or unverified target separately. It
+reports HWEL, BTLD, SWFL and raw SVK differences, changes to available
+experimental current I-Steps and byte differences in FA and ECU lists.
+Missing values cannot establish equality. A changed raw FA does not identify
+which options changed. No compatibility or write approval follows from a match.
+
+### Optional local XML references
+
+In a single backup report choose **Open FA XML…** or **Open SVT XML…**.
+Use authorized, actual-state exports from the same time and vehicle.
+The report keeps them separate from the snapshot. They are read for this
+view only and never update the files, verification flags or comparison.
+The CLI prints a JSON report to stdout and verification status to stderr.
+Both XML arguments are optional.
+
+```sh
+python ssh_enable.py verify-backup --backup "BEFORE" --fa-xml "FA.xml" --svt-xml "SVT_ist.xml"
+```
+
+* [FA format](https://github.com/Viaszx/BMW_StandardFA/blob/607946c9052da0341496499bcfa8f5be8b8651ff/src/FAParseXml.cs)
+  supports a single BMW `fa` or `faList/id/fa` with a header, standardFA
+  vehicle fields, SA equipment codes and optional E/HO codes.
+* [SVT example](https://github.com/LeonB1ham/svt-psdzdata-export/blob/ed31ae6f4a62f3e264063f96a8c0859849ac22be/demo/sample-svt-ist.xml)
+  uses `svt/standardSVT/ecu`, a single decimal physicalOffset per ECU and
+  standardSVK part identifications. Addresses are shown in hex. Missing
+  software entries remain missing.
+* Both require the corresponding BMW 2005 psdz.data namespace, UTF-8,
+  at most 4 MiB and no DTD. A conflicting header `vinLong` is rejected.
+  A missing VIN is marked unavailable. Even a matching VIN cannot prove
+  authenticity, freshness or whether the XML describes actual or planned state.
+  Keep the original XML and CLI output private.
 
 ## Inspect a BimmerCode export
 
@@ -129,7 +191,9 @@ diagnostic bytes. Never attach raw backups or traces to public issues.
 
 * `backup.json` schema 2 records UTC capture start, VIN checks, parsed SVK,
   CAFD, identification DIDs, coding bytes as hex, rejection counts, second-pass
-  SHA-256, `issues` and `verified`. The second digest covers the sorted coding
+  SHA-256, `issues` and `verified`. New snapshots include a checksummed `vcm`
+  object with gateway identity status and, on a VIN match, the gateway VIN
+  and three hex or null fields. The second digest covers the sorted coding
   dictionary serialized by Python's `json.dumps(..., sort_keys=True)` in ASCII.
 * `coding_MGU.txt` lists the first pass in DID order. `RESTORE.txt` describes
   the snapshot and its limits. Both are checked against the JSON.

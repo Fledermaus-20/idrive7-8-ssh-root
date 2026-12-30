@@ -46,7 +46,7 @@ if sys.stderr is None:
 
 import ssh_enable
 from i18n import Translator
-from mgu7 import discovery
+from mgu7 import discovery, vehicle
 from mgu7.flash import ID7, ID8_BDC3, ID8_BCP
 
 ARCHES = (ID7, ID8_BDC3, ID8_BCP)
@@ -274,7 +274,7 @@ class App:
         self.preflight_buttons = []
         for column, (label, command) in enumerate((
             ("Save snapshot", lambda: self._run(["preflight"] + self._common_args(), "Preflight")),
-            ("Verify snapshot…", lambda: self._offline("verify-backup")),
+            ("Backup report…", lambda: self._offline("verify-backup")),
             ("Compare snapshots…", lambda: self._offline("restore-plan")),
             ("Inspect NCD…", lambda: self._offline("inspect-ncd", with_snapshot=False)),
             ("Compare NCD…", lambda: self._offline("inspect-ncd")),
@@ -653,6 +653,100 @@ class App:
             args += ["--target", target]
         self._run(args, action)
 
+    def _show_report(self, report, vin):
+        t = self.i18n.t
+        window = tk.Toplevel(self.root, bg=BG)
+        window.title(t("Backup report"))
+        window.geometry("720x%d" % min(590, self.root.winfo_screenheight() - 110))
+        window.bind("<Escape>", lambda event: window.destroy())
+        bar = tk.Frame(window, bg=BG)
+        bar.pack(fill="x", padx=16, pady=12)
+        tk.Label(bar, text=t("Restoration unproven"), bg=BG, fg=AMBER,
+                 font=(UI, 11, "bold")).pack(side="left")
+        output = scrolledtext.ScrolledText(window, wrap="word", bg=FIELD, fg=TEXT,
+                                          font=(MONO, 10), padx=14, pady=10, relief="flat")
+        output.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        output.tag_configure("section", foreground=ACCENT_LT, font=(UI, 11, "bold"), spacing1=8)
+        output.tag_configure("ok", foreground=GREEN)
+        output.tag_configure("warn", foreground=AMBER)
+        output.tag_configure("error", foreground=RED)
+        references = {}
+
+        def line(label, value="", tag=""):
+            output.insert("end", t(label) + "    " + str(value) + "\n", tag)
+
+        def snapshot(title, item):
+            line(title, item["taken"] + " UTC", "section")
+            line("SHA-256", t("Verified"), "ok")
+            ok = item["verified"]
+            line("MGU scan", "%s  ·  %d %s  ·  %d B" % (
+                t("Verified" if ok else "Failed"), item["coding_blocks"], t("blocks"),
+                item["coding_bytes"]), "ok" if ok else "error")
+            for issue in item["issues"]:
+                line(issue, tag="error")
+            line("CAFD", item["cafd"].removeprefix("CAFD "))
+            line("Gateway", t(item["gateway"]))
+            sizes = item["vcm_bytes"]
+            for did, name in (("100B", "I-Step"), ("3F06", "FA / VO"), ("3F07", "ECU")):
+                value = ("%d B · %s" % (sizes[did], t("raw data")) if did in sizes else t("Missing"))
+                if did == "100B" and item["experimental_istep"]:
+                    value = "  ".join(t(k) + " " + v for k, v in item["experimental_istep"].items())
+                    value += "  ·  " + t("Experimental")
+                line(name, value, "warn")
+            line("Full SVT and equipment unverified", tag="warn")
+            if item["experimental_configured_addresses"]:
+                line("Configured addresses (experimental)",
+                     " ".join("0x" + addr for addr in item["experimental_configured_addresses"]))
+
+        def render():
+            output.configure(state="normal")
+            output.delete("1.0", "end")
+            if "target_report" in report:
+                line("CAFD", t(report["cafd_status"]), "section")
+                line("MGU / DID", tag="section")
+                for key in ("missing", "additional", "changed"):
+                    line(key, " ".join(report[key]) or "—")
+                for reason in report["blockers"]:
+                    line(reason, tag="warn")
+                snapshot("Original snapshot", report["source_report"])
+                snapshot("Target snapshot", report["target_report"])
+            else:
+                source = report.get("source_report", report)
+                snapshot("Original snapshot", source)
+                for kind, ref in references.items():
+                    line("External reference only", kind.upper() + " XML", "section")
+                    line("VIN matched" if ref["vin_matched"] else "VIN unavailable", tag="warn")
+                    if kind == "fa":
+                        for key, value in ref["fa"].items():
+                            line(key, ", ".join(value) if isinstance(value, list) else value)
+                    else:
+                        for address, ecu in ref["svt"].items():
+                            line("0x" + address, ecu["name"], "section")
+                            line("", "\n    ".join(ecu["parts"]) or t("Missing"))
+                line("MGU / SVK", tag="section")
+                for part in source["mgu_svk"]:
+                    line(part)
+            output.configure(state="disabled")
+            output.yview_moveto(0)
+
+        def attach(kind):
+            path = filedialog.askopenfilename(parent=window, filetypes=[("XML", "*.xml")])
+            if not path:
+                return
+            try:
+                references[kind] = vehicle.read_xml(path, kind, vin)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror(t("Backup report"), str(exc), parent=window)
+                return
+            render()
+
+        if vin:
+            for kind in ("svt", "fa"):
+                ttk.Button(bar, text=t("Open " + kind.upper() + " XML…"), style="Ghost.TButton",
+                           command=lambda k=kind: attach(k)).pack(side="right", padx=4)
+        render()
+        return output
+
     def _common_args(self):
         args = ["--yes"]
         if self.vin.get().strip():
@@ -701,7 +795,8 @@ class App:
             sys.stdout = sys.stderr = _QueueWriter(self.q)
             rc = 1
             try:
-                rc = ssh_enable.main(argv)
+                rc = ssh_enable.main(
+                    argv, on_report=lambda report, vin: self.root.after(0, self._show_report, report, vin))
             except SystemExit as e:
                 self.q.put("\n%s\n" % e)
                 rc = e.code if isinstance(e.code, int) else 1

@@ -6,8 +6,10 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import diag
-from .hsfz import HsfzError, MGU, Profile, TESTER, TYPE_DIAG, X
+from . import diag, vehicle
+from .hsfz import HsfzError, MGU, Profile, P_FA, P_ISTEP, TESTER, TYPE_DIAG, X
+
+ZGW = 0x10
 
 P_CODING = Profile('coding-scan', 2001, 80, 50, 0)
 CODING_RANGE = (0x3000, 0x3FFF)
@@ -67,6 +69,27 @@ def read_vin(client, dst=MGU):
     return body.decode('ascii', 'replace').strip('\x00 ') if body else None
 
 
+def _read_vcm(client, vin, log):
+    """Optional evidence after the MGU passes. Never mix two vehicle identities."""
+    try:
+        gateway_vin = read_vin(client, ZGW)
+    except (HsfzError, OSError):
+        gateway_vin = None
+    if not _valid_vin(gateway_vin):
+        return {'gateway': 'VIN unavailable'}
+    if gateway_vin != vin:
+        return {'gateway': 'VIN mismatch'}
+    result = {'gateway': 'VIN matched', 'vin': gateway_vin}
+    for did, profile in ((0x100B, P_ISTEP), (0x3F06, P_FA), (0x3F07, P_FA)):
+        try:
+            body = _read_did(client, ZGW, did, profile)
+        except (HsfzError, OSError):
+            body = None
+        result['%04X' % did] = body.hex() if body else None
+        log('  VCM %04X: %s' % (did, '%d bytes' % len(body) if body else 'unavailable'))
+    return result
+
+
 def _digest(blocks):
     return hashlib.sha256(json.dumps(blocks, sort_keys=True).encode('ascii')).hexdigest()
 
@@ -99,6 +122,11 @@ def _issues(data):
     if (not _valid_vin(vin) or ids.get('F190') != vin.encode('ascii').hex()
             or data['vin_after'] != vin):
         issues.append('Missing, invalid or inconsistent VIN')
+    if (not isinstance(data['cafd'], str) or not isinstance(data['svk'], list)
+            or not all(isinstance(part, str) for part in data['svk'])):
+        raise ValueError('Invalid MGU component list')
+    if data.get('vcm', {}).get('gateway') == 'VIN mismatch':
+        issues.append('Gateway VIN mismatch')
     try:
         actual = diag.parse_svk(bytes.fromhex('62 F1 01' + ids.get('F101', '')))
     except diag.DiagError:
@@ -144,6 +172,9 @@ def backup(client, svk, out_root, vin=None, log=print):
         'out_of_range': {'coding': gaps, 'identification': id_gaps, 'second': second_gaps},
         'second_sha256': _digest(second),
     }
+    log('Reading gateway VIN and optional VCM data (read-only)...')
+    data['vcm'] = _read_vcm(client, vin, log)
+    log('  Gateway: ' + data['vcm']['gateway'])
     data['issues'] = _issues(data)
     data['verified'] = not data['issues']
     files = {
@@ -158,7 +189,7 @@ def backup(client, svk, out_root, vin=None, log=print):
         (folder / name).write_bytes(content)
     # Write the manifest last. Interrupted folders fail verification.
     (folder / 'SHA256SUMS').write_bytes(_checksums(files).encode('ascii'))
-    if _load(folder) != data:
+    if load_snapshot(folder) != data:
         raise ValueError('Snapshot read-back failed')
     data['folder'] = str(folder)
     return data
@@ -171,7 +202,8 @@ def _unique_keys(pairs):
     return result
 
 
-def _load(folder):
+def load_snapshot(folder):
+    """Read structurally valid evidence, even when scan verification failed."""
     folder = Path(folder)
     files = {}
     for name in (*FILES, 'SHA256SUMS'):
@@ -186,6 +218,7 @@ def _load(folder):
         raise ValueError('Unsupported or legacy snapshot: no full scan evidence')
     try:
         datetime.datetime.strptime(data['taken'], '%Y-%m-%d %H:%M:%S')
+        vehicle.validate_vcm(data)
         issues = _issues(data)
         verified = not issues
         if data['verified'] is not verified or data['issues'] != issues:
@@ -202,7 +235,7 @@ def _load(folder):
 
 def verify_backup(folder):
     """Recheck the files and the scan evidence without trusting the stored flag."""
-    data = _load(folder)
+    data = load_snapshot(folder)
     if not data['verified']:
         raise ValueError('; '.join(data['issues']))
     return data
@@ -211,28 +244,53 @@ def verify_backup(folder):
 def restore_plan(folder, target=None):
     """Compare local evidence only. No transport, commands or write payloads."""
     source = verify_backup(folder)
-    blockers = ['Complete NCD and FA not established', 'I-Step compatibility unknown',
+    blockers = ['Complete NCD, FA and SVT not established', 'CAFD compatibility unproven',
+                'I-Step compatibility unknown',
                 'Write-back not validated']
     plan = {'dry_run': True, 'can_restore': False, 'blockers': blockers,
             'source_svk': source['svk'], 'source_blocks': len(source['coding']),
-            'source_cafd': source['cafd'], 'same_cafd_revision': None}
+            'source_cafd': source['cafd'], 'same_cafd_revision': None,
+            'source_report': vehicle.report(source), 'cafd_status': 'no target'}
     if not any(r.startswith('HWEL ') for r in source['svk']):
         blockers.append('Missing source HWEL')
     if target is None:
         blockers.append('No target snapshot supplied')
         return plan
-    current = _load(target)
+    current = load_snapshot(target)
     blockers.extend('Target: ' + issue for issue in current['issues'])
     plan['target_verified'] = current['verified']
     plan['target_cafd'] = current['cafd']
+    plan['target_report'] = vehicle.report(current)
     if current['vin'] != source['vin']:
         blockers.append('VIN mismatch')
+        plan['cafd_status'] = 'different vehicle'
     elif current['verified']:
         plan['same_cafd_revision'] = current['cafd'] == source['cafd']
+        if plan['same_cafd_revision']:
+            plan['cafd_status'] = 'same revision'
+        elif current['cafd'].split('_')[0] == source['cafd'].split('_')[0]:
+            plan['cafd_status'] = 'revision changed'
+        else:
+            plan['cafd_status'] = 'identifier changed'
+    else:
+        plan['cafd_status'] = 'unverified target'
     if current['cafd'] != source['cafd']:
         blockers.append('CAFD mismatch')
     if current['identification'].get('F101') != source['identification']['F101']:
         blockers.append('SVK mismatch')
+    for kind in ('HWEL', 'BTLD', 'SWFL'):
+        before_parts, after_parts = (sorted(r for r in item['svk'] if r.startswith(kind + ' '))
+                                     for item in (source, current))
+        if before_parts != after_parts:
+            blockers.append(kind + ' mismatch')
+    old = plan['source_report']['experimental_istep'].get('current')
+    new = plan['target_report']['experimental_istep'].get('current')
+    if old and new and old != new:
+        blockers.append('I-Step mismatch (experimental)')
+    for key, name in (('3F06', 'FA'), ('3F07', 'configured ECU list')):
+        a, b = source.get('vcm', {}).get(key), current.get('vcm', {}).get(key)
+        if a and b and a != b:
+            blockers.append('Raw %s differs' % name)
     plan['target_svk'] = current['svk']
     before, after = source['coding'], current['coding']
     plan['missing'] = sorted(before.keys() - after.keys())

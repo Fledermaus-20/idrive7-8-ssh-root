@@ -13,7 +13,7 @@ else:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from mgu7 import assets as assets_mod
-from mgu7 import diag, discovery, enroll, flash, hsfz, identity as identity_mod, ncd, preflight, sshcli
+from mgu7 import diag, discovery, enroll, flash, hsfz, identity as identity_mod, ncd, preflight, sshcli, vehicle
 from mgu7.flash import ID7, ID8_BDC3, ID8_BCP
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -179,11 +179,13 @@ class Tool:
         log('Status: debug/SSH-open state is', 'ON' if state.get('dtc_debug') else 'OFF (or not reported)' if state.get('dtcs') is None else 'OFF')
         return state
 
-    def preflight(self):
+    def preflight(self, on_report=None):
         self.connect()
         out_root = os.path.join(HERE, 'data', 'preflight')
         result = preflight.backup(self.client, self.svk, out_root, vin=self.vin, log=log)
         log('Read-only snapshot written to %s' % result['folder'])
+        if on_report:
+            on_report(vehicle.report(result), result['vin'])
         if not result['verified']:
             log('FAILED:', ', '.join(result['issues']))
             return EXIT_ERROR
@@ -892,7 +894,7 @@ class Tool:
         except OSError as e:
             log('Could not write connect.txt: %s' % e)
 
-def main(argv=None):
+def main(argv=None, *, on_report=None):
     parser = argparse.ArgumentParser(description='MGU ID7/ID8 SSH enable, status and close tool (flash-debug-mode + SSH-identity enroll).')
     parser.add_argument('action', choices=('enable', 'flash', 'fix-key', 'close', 'disable', 'status', 'persist', 'preflight', 'verify-backup', 'restore-plan', 'inspect-ncd', 'export-ncd', 'enter-prog', 'exit-prog'), help='enable = enroll-only (re-open SSH on an already-flashed unit, no flashing); flash = flash the debug image + enroll; fix-key = re-flash carrying our root key in the unsigned region (repair for units that enroll + open port 22 but refuse login because their stock authorized_keys.root holds a different key - issue #2); persist = make SSH start on every boot then turn debug mode off (clears the B7F8E5 DTC); disable = revert persistence + stop debug/SSH; close = stop debug/SSH; status = read state; preflight = read a DID snapshot over ENET; verify-backup, inspect-ncd, export-ncd and restore-plan = offline only; enter-prog = put the MGU into the programming session (10 02); exit-prog = leave programming mode and reboot to normal (10 01 + 11 01) - recovery if a unit is stuck on the blue programming screen')
     parser.add_argument('--gateway', default='auto', help="ENET gateway/ZGW address, or 'auto' for UDP 6811 broadcast discovery (default: %(default)s)")
@@ -912,9 +914,13 @@ def main(argv=None):
     parser.add_argument('--ncd', metavar='FILE', help='local BimmerCode export for inspect-ncd')
     parser.add_argument('--output', metavar='FILE', help='new local .ncd file for experimental export-ncd')
     parser.add_argument('--backup', metavar='DIR', help='local snapshot for offline checks')
+    parser.add_argument('--fa-xml', metavar='FILE', help='local FA reference for verify-backup')
+    parser.add_argument('--svt-xml', metavar='FILE', help='local SVT reference for verify-backup')
     parser.add_argument('--target', metavar='DIR', help='second local snapshot for restore-plan')
     parser.add_argument('--dry-run', action='store_true', help='restore-plan only (always active)')
     args = parser.parse_args(argv)
+    if args.action != 'verify-backup' and (args.fa_xml is not None or args.svt_xml is not None):
+        parser.error('--fa-xml and --svt-xml are only valid for verify-backup')
     if args.action != 'restore-plan' and (args.target is not None or args.dry_run):
         parser.error('--target and --dry-run are only valid for restore-plan')
     if (args.action == 'inspect-ncd') != (args.ncd is not None):
@@ -931,10 +937,27 @@ def main(argv=None):
                 print(json.dumps(ncd.export_ncd(args.backup, args.output), indent=2))
                 print('Experimental export verified locally. Import and restoration unproven.', file=sys.stderr)
             elif args.action == 'verify-backup':
-                data = preflight.verify_backup(args.backup)
-                print('Snapshot verified (%d blocks). Restoration unproven.' % len(data['coding']))
+                data = preflight.load_snapshot(args.backup)
+                report = vehicle.report(data)
+                for kind, path in (('fa', args.fa_xml), ('svt', args.svt_xml)):
+                    if path is not None:
+                        report[kind + '_xml'] = vehicle.read_xml(path, kind, data['vin'])
+                if on_report:
+                    on_report(report, data['vin'])
+                else:
+                    print(json.dumps(report, indent=2))
+                if not data['verified']:
+                    raise ValueError(', '.join(data['issues']))
+                print('Snapshot verified (%d blocks). Restoration unproven.' % len(data['coding']), file=sys.stderr)
             else:
-                print(json.dumps(preflight.restore_plan(args.backup, args.target), indent=2))
+                plan = preflight.restore_plan(args.backup, args.target)
+                if on_report:
+                    on_report(plan, None)
+                    print('Comparison complete. CAFD: ' + plan['cafd_status'] + '. Restoration unproven.')
+                    for key in ('missing', 'additional', 'changed', 'blockers'):
+                        print(key, ', '.join(plan.get(key, [])) or '-')
+                else:
+                    print(json.dumps(plan, indent=2))
             return EXIT_OK
         except (ValueError, OSError) as exc:
             print('FAILED:', exc, file=sys.stderr)
@@ -964,7 +987,7 @@ def main(argv=None):
             return tool.disable()
         elif args.action == 'preflight':
             try:
-                return tool.preflight()
+                return tool.preflight(on_report)
             except (ValueError, OSError) as exc:
                 log('FAILED:', exc)
                 return EXIT_ERROR

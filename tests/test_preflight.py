@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mgu7 import diag, hsfz, ncd, preflight
+from mgu7 import diag, hsfz, ncd, preflight, vehicle
 import ssh_enable
 
 TESTER = 0xF4
@@ -38,14 +38,21 @@ SVK = bytes.fromhex('62F101') + (
 
 
 class SimulatedMGU:
-    def __init__(self, svk=SVK, coding=CODING, vin=VIN):
+    def __init__(self, svk=SVK, coding=CODING, vin=VIN, vcm=None):
+        self.vcm = vcm if vcm is not None else {0xF190: vin.encode('ascii')}
         self.svk = svk
         self.vin = vin
         self.coding = coding
 
     def request(self, dst, payload, profile):
-        assert dst == MGU and len(payload) == 3 and payload[0] == 0x22
+        assert len(payload) == 3 and payload[0] == 0x22
         did = int.from_bytes(payload[1:], 'big')
+        if dst == 0x10:
+            assert did in (0xF190, 0x100B, 0x3F06, 0x3F07)
+            body = self.vcm.get(did)
+            reply = b'\x62' + payload[1:] + body if body else b'\x7f\x22\x31'
+            return [hsfz.T(hsfz.TYPE_DIAG, dst, TESTER, reply)]
+        assert dst == MGU
         if did == 0xF101:
             reply = self.svk
         elif did == 0xF190:
@@ -157,7 +164,11 @@ class PreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ssh_enable, 'HERE', tmp), \
                 patch.object(hsfz, 'EnetClient', return_value=self.client), \
                 patch.object(self.client, 'connect'), patch('sys.stdout', io.StringIO()):
-            self.assertEqual(ssh_enable.main(['preflight', '--gateway', '127.0.0.1']), 0)
+            reports = []
+            self.assertEqual(ssh_enable.main(['preflight', '--gateway', '127.0.0.1'],
+                                             on_report=lambda report, vin: reports.append(report)), 0)
+            self.assertEqual(reports[0]['gateway'], 'VIN matched')
+            self.assertEqual(reports[0]['vcm_bytes'], {})
             folder, = Path(tmp, 'data/preflight').iterdir()
             self.assertTrue(preflight.verify_backup(folder)['verified'])
             self.assertFalse(Path(tmp, 'data/logs').exists())
@@ -168,8 +179,8 @@ def changing_reader(did, first):
     original = preflight._read_did
     values = iter([first, b'changed'])
 
-    def read(client, dst, ident):
-        return next(values) if ident == did else original(client, dst, ident)
+    def read(client, dst, ident, *args):
+        return next(values) if ident == did else original(client, dst, ident, *args)
     return read
 
 
@@ -189,6 +200,101 @@ class SnapshotTests(unittest.TestCase):
     def capture(self, **kw):
         client = SimulatedMGU(**kw)
         return preflight.backup(client, diag.read_svk(client), self.root, log=lambda *_: None)
+
+    def test_gateway_reads_and_firmware_comparison(self):
+        record = struct.pack('>4sBBH', b'F020', 21, 11, 530)
+        vcm = {0xF190: VIN.encode(), 0x100B: record * 3, 0x3F06: b'raw', 0x3F07: b'\0\2\x10\x63'}
+        source = self.capture(vcm=vcm)
+        report = vehicle.report(preflight.verify_backup(source['folder']))
+        self.assertEqual(report['experimental_istep']['current'], 'F020-21-11-530')
+        self.assertEqual(report['experimental_configured_addresses'], ['10', '63'])
+        self.assertEqual(report['vcm_bytes']['3F06'], 3)
+        self.assertFalse(report['full_svt_verified'] or report['fa_options_verified'])
+        vcm.update({0x100B: record[:-1] + b'\x13', 0x3F06: b'other', 0x3F07: b'\0\1\x63'})
+        target = self.capture(vcm=vcm, svk=SVK[:26] + b'\x04' + SVK[27:])
+        plan = preflight.restore_plan(source['folder'], target['folder'])
+        self.assertEqual(plan['cafd_status'], 'same revision')
+        self.assertFalse(plan['can_restore'])
+        for reason in ('I-Step mismatch (experimental)', 'Raw FA differs',
+                       'Raw configured ECU list differs', 'SWFL mismatch'):
+            self.assertIn(reason, plan['blockers'])
+
+    def test_incomplete_or_unavailable_gateway_does_not_invent_data(self):
+        for vcm in ({}, {0xF190: VIN.encode(), 0x100B: b'F020\x15\x0d\x02\x12',
+                         0x3F07: b'\0\2\x63'}):
+            snapshot = self.capture(vcm=vcm)
+            report = vehicle.report(snapshot)
+            self.assertTrue(report['verified'])
+            self.assertEqual(report['experimental_istep'], {})
+            self.assertEqual(report['experimental_configured_addresses'], [])
+        mismatch = self.capture(vcm={0xF190: (VIN[:-1] + '1').encode(), 0x3F06: b'other'})
+        self.assertEqual(mismatch['vcm'], {'gateway': 'VIN mismatch'})
+        with self.assertRaisesRegex(ValueError, 'Gateway VIN mismatch'):
+            preflight.verify_backup(mismatch['folder'])
+        with patch.object(preflight, '_read_did', side_effect=[
+                VIN.encode(), hsfz.HsfzError('timeout'), b'raw', None]):
+            partial = preflight._read_vcm(None, VIN, lambda *_: None)
+        self.assertIsNone(partial['100B'])
+        self.assertEqual(partial['3F06'], b'raw'.hex())
+
+    def test_old_schema_two_and_malformed_vcm(self):
+        path = self.folder / 'backup.json'
+        data = json.loads(path.read_text())
+        vcm = data.pop('vcm')
+        path.write_text(json.dumps(data))
+        self.rehash()
+        report = vehicle.report(preflight.verify_backup(self.folder))
+        self.assertEqual(report['gateway'], 'not captured')
+        for bad in (None, {}, dict(vcm, vin='bad'), dict(vcm, **{'100B': 'aa1'})):
+            path.write_text(json.dumps(dict(data, vcm=bad)))
+            self.rehash()
+            with self.assertRaises(ValueError):
+                preflight.load_snapshot(self.folder)
+
+    def test_cafd_reason_distinguishes_id_revision_and_invalid(self):
+        for svk, expected in ((SVK[:-1] + b'\x7c', 'revision changed'),
+                              (SVK[:-4] + b'\x53' + SVK[-3:], 'identifier changed'),
+                              (SVK[:-8], 'unverified target')):
+            target = self.capture(svk=svk)
+            plan = preflight.restore_plan(self.folder, target['folder'])
+            self.assertEqual(plan['cafd_status'], expected)
+            self.assertFalse(plan['can_restore'])
+
+    def test_external_vehicle_xml_is_offline_and_never_merged(self):
+        fa = self.root / 'order.xml'
+        fa.write_text(f"""<faList><id><fa xmlns="http://bmw.com/2005/psdz.data.fa">
+          <header vinLong="{VIN}"/><standardFA series="G020" typeKey="TEST" timeCriteria="0723"
+          colourCode="000" fabricCode="TEST" faVersion="3"><saCodes><saCode>610</saCode>
+          <saCode>6U3</saCode></saCodes></standardFA></fa></id></faList>""")
+        svt = self.root / 'inventory.xml'
+        svt.write_text("""<svt xmlns="http://bmw.com/2005/psdz.data.svt"><header/><standardSVT>
+          <ecu baseVariant="TEST"><diagnosticAddresses><diagnosticAddress physicalOffset="99"/>
+          </diagnosticAddresses><standardSVK><partIdentification><processClass>SWFL</processClass>
+          <id>00000001</id><mainVersion>1</mainVersion><subVersion>2</subVersion>
+          <patchVersion>3</patchVersion></partIdentification></standardSVK></ecu></standardSVT></svt>""")
+        args = ['verify-backup', '--backup', str(self.folder), '--fa-xml', str(fa), '--svt-xml', str(svt)]
+        with patch('socket.socket', side_effect=AssertionError), patch('sys.stderr', io.StringIO()), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(ssh_enable.main(args), 0)
+            report = json.loads(out.getvalue())
+            self.assertNotIn(VIN, out.getvalue())
+            self.assertEqual(report['fa_xml']['fa']['saCodes'], ['610', '6U3'])
+            self.assertTrue(report['fa_xml']['vin_matched'])
+            self.assertFalse(report['svt_xml']['vin_matched'])
+            self.assertEqual(report['svt_xml']['svt']['63']['parts'], ['SWFL 00000001_001.002.003'])
+            self.assertFalse(report['can_restore'])
+            with self.assertRaises(SystemExit):
+                ssh_enable.main(['flash', '--fa-xml', str(fa)])
+        self.assertNotIn('fa_xml', preflight.verify_backup(self.folder))
+        original = fa.read_text()
+        for bad in (original.replace(VIN, VIN[:-1] + '1'), '<!DOCTYPE fa>' + original,
+                    original.replace('saCodes', 'unknown'), original[:-20], '<tal/>'):
+            fa.write_text(bad)
+            with self.assertRaises(ValueError):
+                vehicle.read_xml(fa, 'fa', VIN)
+        svt.write_text(svt.read_text().replace('99', '999'))
+        with self.assertRaises(ValueError):
+            vehicle.read_xml(svt, 'svt', VIN)
 
     def test_early_abort_leaves_no_snapshot(self):
         client = SimulatedMGU()

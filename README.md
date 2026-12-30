@@ -57,6 +57,9 @@ pip install -r requirements.txt     # one dependency: cryptography
 
 Click **Save snapshot** under **Preflight / ENET** in the main window or run `python ssh_enable.py preflight`
 on an authorized vehicle. Check a saved folder with `python ssh_enable.py verify-backup --backup DIR`.
+**Backup report…** shows the MGU checks, missing evidence and experimental gateway
+data. Open local FA and SVT XML references there to see equipment and ECU software.
+See [vehicle evidence and limits](docs/preflight.md#vehicle-evidence).
 Compare two folders offline with `python ssh_enable.py restore-plan --backup BEFORE --target AFTER`.
 Inspect a local BimmerCode export with `python ssh_enable.py inspect-ncd --ncd FILE`.
 Add `--backup BEFORE` for an experimental comparison with a verified snapshot.

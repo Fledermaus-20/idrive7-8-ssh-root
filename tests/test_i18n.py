@@ -268,6 +268,29 @@ class GuiTests(unittest.TestCase):
             self.app.preflight_buttons[5].invoke()
             self.assertEqual(run.call_count, 1)
 
+    def test_backup_report_and_local_equipment_view(self):
+        report = gui.vehicle.report(dict(taken='2026-01-01', verified=True, issues=[],
+                                         coding={'3000': '00'}, cafd='none', svk=[]))
+        output = self.app._show_report(report, 'TEST')
+        contents = output.get('1.0', 'end')
+        self.assertIn('Missing', contents)
+        self.assertIn('MGU scan', contents)
+        window = output.winfo_toplevel()
+        buttons = {child.cget('text'): child for frame in window.winfo_children()
+                   for child in frame.winfo_children() if isinstance(child, gui.ttk.Button)}
+        ref = {'vin_matched': True, 'fa': {'saCodes': ['TEST_SA']}}
+        with patch.object(gui.filedialog, 'askopenfilename', return_value='local.xml'), \
+                patch.object(gui.vehicle, 'read_xml', return_value=ref) as read:
+            buttons['Open FA XML…'].invoke()
+            read.assert_called_once_with('local.xml', 'fa', 'TEST')
+        self.assertIn('TEST_SA', output.get('1.0', 'end'))
+        self.assertNotIn('TEST_SA', next(self.logs.glob('*.log')).read_text(encoding='utf-8'))
+        comparison = self.app._show_report(dict(source_report=report, target_report=report,
+            cafd_status='same revision', missing=[], additional=[], changed=['3000'],
+            blockers=['SWFL mismatch']), None)
+        self.assertIn('SWFL mismatch', comparison.get('1.0', 'end'))
+        self.assertIn('3000', comparison.get('1.0', 'end'))
+
     def test_ui_catalog_coverage(self):
         catalog = self.app.i18n.catalogs['zh-CN']['strings']
         for _, source in self.app._labels:
